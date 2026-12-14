@@ -9,12 +9,15 @@
  * An image is the card's flash memory from its first byte, 4 to 128 megabits, in 8 KB blocks: the
  * layout the library writes (a header block, two directory blocks, two block maps, then data), which
  * is also what the Dolphin emulator calls a raw memory card, so its cards can be used here and these
- * there. A file that does not exist is created, formatted and empty.
+ * there. A file that does not exist is created, formatted and empty; if it cannot be written whole, none is left. A
+ * file of another size whose directories name no file (a card cut short while it was made) is made again; one that
+ * names a file stops the program and is left as it is.
  *
  * Settings: SOAL_CARD (slot A's image; default saves/card-a.raw, a folder git ignores and no build
  * step removes; "none" for an empty slot),
  * SOAL_CARD_B (slot B; default none), SOAL_CARD_SIZE (megabits of a card that is created: 4, 8, 16,
  * 32, 64 or 128, which is 59 to 2,043 free blocks; default 16). SOAL_TRACE=card logs the operations. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +103,36 @@ static int valid_size(uint32_t size)
     return size % MEGABIT == 0 && megabits >= 4 && megabits <= 128 && (megabits & (megabits - 1)) == 0;
 }
 
+/* Whether a file is as long as a card and its header (block 0) says that size: a card cut short at 512 KB or 1 MB has
+ * a card's length, but the header of the card it was copied from. */
+static int whole_card(FILE *file, long length)
+{
+    uint8_t size[2];
+
+    if (length > (long)(128 * MEGABIT) || !valid_size((uint32_t)length)) return 0;
+    if (fseek(file, 34, SEEK_SET) != 0 || fread(size, 1, 2, file) != 2) return 0;
+    return be16(size) == (uint32_t)length / MEGABIT;
+}
+
+/* Whether an image's two directories (blocks 1 and 2, 127 entries of 64 bytes) name a file, as far as its bytes go: an
+ * entry is free when its game code begins with 0xFF (CARDOpen.c). A card cut short while it was made names none.
+ * Unreadable counts as naming one: such a file is left alone. */
+static int names_a_file(FILE *file, long length)
+{
+    static uint8_t directories[2 * BLOCK];
+    size_t got, i;
+
+    if (length <= (long)BLOCK) return 0;
+    if (fseek(file, BLOCK, SEEK_SET) != 0) return 1;
+    got = fread(directories, 1, sizeof directories, file);
+    if (ferror(file)) return 1;
+    for (i = 0; i < 2 * 127; i++) {
+        size_t at = (i / 127) * BLOCK + (i % 127) * 64;
+        if (at < got && directories[at] != 0xFF) return 1;
+    }
+    return 0;
+}
+
 static Slot *slot_of(int32_t channel)
 {
     static const char *const names[SLOTS] = {"SOAL_CARD", "SOAL_CARD_B"};
@@ -115,10 +148,29 @@ static Slot *slot_of(int32_t channel)
     if (strcmp(slot->path, "none") == 0) return NULL;
     slot->file = fopen(slot->path, "r+b");
     if (slot->file) {
-        if (fseek(slot->file, 0, SEEK_END) != 0 || (length = ftell(slot->file)) < 0 || !valid_size((uint32_t)length)) {
-            port_fatal("%s is not a memory card image: its size must be 4, 8, 16, 32, 64 or 128 megabits "
-                       "(524,288 to 16,777,216 bytes)", slot->path);
+        if (fseek(slot->file, 0, SEEK_END) != 0 || (length = ftell(slot->file)) < 0) {
+            port_fatal("cannot read the memory card image %s", slot->path);
         }
+        if (!whole_card(slot->file, length) && !names_a_file(slot->file, length)) {
+            /* A card cut short while it was made, with no file in it: made again. Until 2026-12-15 the 3DS copied
+             * its empty card straight to the SD card and a full card left such a file, which stopped every start
+             * after (GitHub issues #2 and #3). */
+            fclose(slot->file);
+            slot->file = NULL;
+            if (remove(slot->path) != 0) {
+                port_fatal("%s is not a whole memory card image (%ld bytes) and cannot be removed: %s", slot->path,
+                           length, strerror(errno));
+            }
+            port_log("memory card %c: %s had %ld bytes and no files, a card cut short while it was made: made again",
+                     'A' + channel, slot->path, length);
+        } else if (length > (long)(128 * MEGABIT) || !valid_size((uint32_t)length)) {
+            port_fatal("%s is not a memory card image: it has %ld bytes, a card 4, 8, 16, 32, 64 or 128 megabits "
+                       "(524,288 to 16,777,216 bytes). Move it elsewhere to start with a new card.", slot->path, length);
+        }
+        /* A card's length with files in it but another size in its header: the library finds it broken (CARDCheck.c)
+         * and the game says so. */
+    }
+    if (slot->file) {
         slot->size = (uint32_t)length;
         slot->image = malloc(slot->size);
         rewind(slot->file);
@@ -130,12 +182,16 @@ static Slot *slot_of(int32_t channel)
         slot->size = (uint32_t)port_setting_number("SOAL_CARD_SIZE", 16) * MEGABIT;
         if (!valid_size(slot->size)) port_fatal("SOAL_CARD_SIZE must be 4, 8, 16, 32, 64 or 128");
         port_sys_make_folder_for(slot->path);
-        slot->file = fopen(slot->path, "w+b");
         slot->image = malloc(slot->size);
-        if (!slot->file || !slot->image) port_fatal("cannot create the memory card image %s", slot->path);
+        if (!slot->image) port_fatal("no memory for the memory card image %s", slot->path);
+        slot->file = fopen(slot->path, "w+b");
+        if (!slot->file) port_fatal("cannot create the memory card image %s: %s", slot->path, strerror(errno));
         format(slot->image, slot->size);
         if (fwrite(slot->image, 1, slot->size, slot->file) != slot->size || fflush(slot->file) != 0) {
-            port_fatal("cannot write the memory card image %s", slot->path);
+            int error = errno;
+            fclose(slot->file); /* nothing half made is left for the next start */
+            remove(slot->path);
+            port_fatal("cannot write the memory card image %s (%u bytes): %s", slot->path, slot->size, strerror(error));
         }
         port_log("memory card %c: created %s, %u megabits, formatted", 'A' + channel, slot->path, slot->size / MEGABIT);
     }

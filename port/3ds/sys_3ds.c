@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
 #include <netinet/in.h>
@@ -429,6 +430,23 @@ static void say(const char *format, ...)
     if (n > 0) report_used += (size_t)n < report_size - report_used ? (size_t)n : report_size - report_used - 1;
 }
 
+/* The log's last fatal error on the end screen, so that a player sees why the program stopped: before, the screen
+ * only said how many retraces had run, and a start stopped by a bad card read as a console that did not boot. */
+static void show_fatal(void)
+{
+    static const char mark[] = "[port] FATAL: ";
+    const char *last = NULL, *end;
+    size_t i;
+
+    for (i = 0; report && i + sizeof mark - 1 <= report_used; i++) {
+        if ((i == 0 || report[i - 1] == '\n') && memcmp(report + i, mark, sizeof mark - 1) == 0) last = report + i;
+    }
+    if (!last) return;
+    last += sizeof mark - 1;
+    for (end = last; end < report + report_used && *end != '\n' && *end != '\0'; end++) {}
+    printf("\nThe program stopped:\n%.*s\n\n", (int)(end - last), last);
+}
+
 static void serve(void)
 {
     struct sockaddr_in address;
@@ -548,6 +566,7 @@ static void finish(void)
     say("# done\n");
     port_3ds_text_screen();
     printf("\x1b[1;0Hsoal_3ds: finished after %lu retraces\n", (unsigned long)retraces);
+    show_fatal();
     serve(); /* the remote server still answers meanwhile: log, shot, a new build and restart */
     port_3ds_remote_close();
     socExit();
@@ -935,18 +954,32 @@ static void set_from(const char *line)
     setenv(name, equals + 1, 1);
 }
 
-static void copy_file(const char *from, const char *to)
+/* A copy made whole or not at all: written to TO.new and renamed when every byte is there, else removed. The copy
+ * straight to TO that came before left a card cut short on a full SD card, and every start after it stopped (GitHub
+ * issues #2 and #3; card.c now makes such a card again). */
+static int copy_file(const char *from, const char *to)
 {
     static char buffer[65536];
+    char temporary[512];
     FILE *in = fopen(from, "rb"), *out;
     size_t got;
-    if (!in) return;
-    out = fopen(to, "wb");
-    if (out) {
-        while ((got = fread(buffer, 1, sizeof buffer, in)) > 0) fwrite(buffer, 1, got, out);
-        fclose(out);
-    }
+    int whole;
+
+    if (!in) return 0;
+    snprintf(temporary, sizeof temporary, "%s.new", to);
+    remove(temporary);
+    out = fopen(temporary, "wb");
+    whole = out != NULL;
+    while (whole && (got = fread(buffer, 1, sizeof buffer, in)) > 0) whole = fwrite(buffer, 1, got, out) == got;
+    whole = whole && !ferror(in);
+    if (out && fclose(out) != 0) whole = 0;
     fclose(in);
+    if (whole && rename(temporary, to) != 0) whole = 0;
+    if (!whole) {
+        port_log("cannot copy %s to %s: %s", from, to, strerror(errno));
+        remove(temporary);
+    }
+    return whole;
 }
 
 /* Keep the program's RomFS mounted for its pictures, card and symbols. Check the disc before
@@ -1040,13 +1073,15 @@ int main(int argc, char **argv)
         return 1;
     }
     /* The card, only in this program's folder: a copy of the RomFS's empty card, the one the PC's runs
-     * start from (run.py), for every run with SOAL_3DS_NEW_CARD=1 and otherwise when there is none. */
+     * start from (run.py), for every run with SOAL_3DS_NEW_CARD=1 and otherwise when there is none. A player's card is
+     * never removed here. If the copy fails, card.c makes the card (or says why it cannot). */
     card = getenv("SOAL_CARD");
     if (card && strncmp(card, FOLDER "/", strlen(FOLDER) + 1) == 0) {
-        FILE *existing = fopen(card, "rb");
-        if (existing) fclose(existing);
-        if (port_setting_number("SOAL_3DS_NEW_CARD", 0) || !existing) {
+        struct stat info;
+        if (port_setting_number("SOAL_3DS_NEW_CARD", 0)) {
             remove(card);
+            copy_file("romfs:/card.raw", card);
+        } else if (stat(card, &info) != 0) {
             copy_file("romfs:/card.raw", card);
         }
     }

@@ -573,10 +573,11 @@ static void scissor_for(int side)
 /* A picture of the console's width (not a copy of the frame) is "plain at its edges" when, on every row the draw shows,
  * the texels from its first column (and from its last) inward for EDGE_PIXELS of the console's pixels differ by at most
  * EDGE_LEVELS in each of red, green, blue and alpha from that column's: one colour, or colours that change only down
- * the screen (the emblem of the new game's opening: blue all round). gfx_draw.c (edge_draw) then draws it within the
- * console's columns and, beyond them, bands of its edge columns out to the picture's edges, with the picture's
- * scissor. A picture with more at its edges keeps the console's 4:3 middle (what is behind shows at the sides). The
- * answers are kept by texture, its decoding and the texels looked at. */
+ * the screen (the emblem of the new game's opening: blue all round). gfx_draw.c then draws the draw itself the GPU's
+ * way with the console's scissor, so that its depths are the GPU's, and after it (edge_draw), beyond the console's
+ * columns, bands of its edge columns out to the picture's edges, with the picture's scissor (gfx_gl_span_edges). A
+ * picture with more at its edges keeps the console's 4:3 middle (what is behind shows at the sides). The answers are
+ * kept by texture, its decoding and the texels looked at. */
 static int copy_at(uint32_t address); /* a copy of the frame may be there (below) */
 #define EDGE_PIXELS 16
 #define EDGE_LEVELS 12
@@ -738,6 +739,14 @@ void gfx_gl_sides_on(int on)
     gfx.state_changed = 1;
 }
 
+/* gfx.h: the bands beside a draw with plain edges (1: the picture's scissor) or the draw itself (0: the console's). */
+void gfx_gl_span_edges(int on)
+{
+    gfx_gl_flush(); /* what was drawn keeps its scissor */
+    span_edges = on;
+    gfx.state_changed = 1;
+}
+
 /* gfx.h: asked by gfx_draw.c before each draw while the picture is wider than the console's (gfx_pica_spans). */
 int gfx_gl_span(const GfxSpan *given)
 {
@@ -764,13 +773,82 @@ int gfx_gl_span(const GfxSpan *given)
     return edges;
 }
 
+/* A frame the GPU did not finish (wait_frame_done), for a look afterwards: the command queue in the log, the frame's
+ * command lists, vertices and indices into sdmc:/3ds/soal/hang-*.bin; with SOAL_PICA_HANG_REGISTERS=1 also the GPU's
+ * registers (read last: on the console, reading a hung GPU's took the whole system with it, the network included). */
+static void hang_write(const char *name, const void *data, size_t bytes)
+{
+    char path[64];
+    FILE *f;
+
+    snprintf(path, sizeof path, "sdmc:/3ds/soal/hang-%s.bin", name);
+    if (!(f = fopen(path, "wb"))) return;
+    fwrite(data, 1, bytes, f);
+    fclose(f);
+    port_log("PICA hang: %s, %u bytes, in %s", name, (unsigned)bytes, path);
+}
+
+static void hang_report(void)
+{
+    static u32 registers[0x300], outer[0x40];
+    const gxCmdQueue_s *q = c3d_queue;
+    unsigned i, lists = 0;
+
+    port_log("PICA hang: frame %lu, armed %d; queue %u entries of %u, next %u, done %u", (unsigned long)frames,
+             frame_pending, q->numEntries, q->maxEntries, q->curEntry, q->lastEntry);
+    for (i = 0; i < q->numEntries && i < q->maxEntries; i++) {
+        const u32 *e = q->entries[i].data;
+        port_log("PICA hang: entry %u: %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX", i, (unsigned long)e[0],
+                 (unsigned long)e[1], (unsigned long)e[2], (unsigned long)e[3], (unsigned long)e[4], (unsigned long)e[5],
+                 (unsigned long)e[6], (unsigned long)e[7]);
+    }
+    port_log("PICA hang: vertices at %08lX (physical %08lX), %lu, window %lu; indices at %08lX (physical %08lX), %lu; "
+             "mesh bound %d, eyes %d, splits %d",
+             (unsigned long)(uintptr_t)vertices, (unsigned long)osConvertVirtToPhys(vertices), (unsigned long)vertex_used,
+             (unsigned long)window, (unsigned long)(uintptr_t)indices, (unsigned long)osConvertVirtToPhys(indices),
+             (unsigned long)index_used, mesh_bound, eyes, (int)splits);
+    for (i = 0; i < q->numEntries && i < q->maxEntries; i++) { /* the command lists (type 1: address, bytes) */
+        const u32 *e = q->entries[i].data;
+        char name[16];
+        if ((e[0] & 0xFF) != 1 || !osConvertVirtToPhys((const void *)e[1]) || e[2] > COMMAND_BYTES) continue;
+        snprintf(name, sizeof name, "commands-%u", lists++);
+        hang_write(name, (const void *)e[1], e[2]);
+    }
+    hang_write("vertices", vertices, vertex_used * sizeof *vertices);
+    hang_write("indices", indices, index_used * sizeof *indices);
+    if (!port_setting_number("SOAL_PICA_HANG_REGISTERS", 0)) return;
+    for (i = 0; i < 0x40; i += 32) GSPGPU_ReadHWRegs(0x400000 + i * 4, outer + i, 128);
+    for (i = 0; i < 0x40; i += 8)
+        port_log("PICA hang: outer %03X: %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX", i * 4,
+                 (unsigned long)outer[i], (unsigned long)outer[i + 1], (unsigned long)outer[i + 2],
+                 (unsigned long)outer[i + 3], (unsigned long)outer[i + 4], (unsigned long)outer[i + 5],
+                 (unsigned long)outer[i + 6], (unsigned long)outer[i + 7]);
+    for (i = 0; i < 0x300; i += 32) GSPGPU_ReadHWRegs(0x401000 + i * 4, registers + i, 128);
+    hang_write("registers", registers, sizeof registers);
+    for (i = 0; i < 0x300; i += 8)
+        port_log("PICA hang: register %03X: %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX", i,
+                 (unsigned long)registers[i], (unsigned long)registers[i + 1], (unsigned long)registers[i + 2],
+                 (unsigned long)registers[i + 3], (unsigned long)registers[i + 4], (unsigned long)registers[i + 5],
+                 (unsigned long)registers[i + 6], (unsigned long)registers[i + 7]);
+}
+
+/* Until the GPU has drawn the last frame. A hang of the GPU leaves a report (hang_report). */
+static void wait_frame_done(void)
+{
+    int waits = 0;
+    while (LightEvent_WaitTimeout(&frame_done, 2000000000LL)) {
+        if (++waits <= 3) port_log("PICA: frame %lu not finished by the GPU after %d s", (unsigned long)frames, 2 * waits);
+        if (waits == 1) hang_report();
+    }
+}
+
 static void begin_frame(void)
 {
     if (in_frame) return;
     /* Waits until the GPU has drawn the last frame, whose vertices are then written over; not for the
      * screen's next refresh (C3D_FRAME_SYNCDRAW): the retraces keep the time (live_3ds.c). */
     port_time_push(PORT_TIME_GPU_WAIT);
-    if (split_bytes && frames) LightEvent_Wait(&frame_done);
+    if (split_bytes && frames) wait_frame_done();
     mode_begin();
     C3D_FrameBegin(0);
     port_time_pop();
@@ -5063,7 +5141,7 @@ void gfx_pica_close(void)
         index_used = batch_index;
         end_frame();
     }
-    if (split_bytes && frames) LightEvent_Wait(&frame_done);
+    if (split_bytes && frames) wait_frame_done();
     if (intro_thread) {
         intro_quit = 1;
         LightEvent_Signal(&intro_go);
@@ -5086,7 +5164,7 @@ void gfx_pica_close(void)
  * frame's eyes. */
 int gfx_pica_quiet(void)
 {
-    if (started && split_bytes && frames) LightEvent_Wait(&frame_done);
+    if (started && split_bytes && frames) wait_frame_done();
     return eyes_shown;
 }
 

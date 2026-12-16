@@ -220,10 +220,12 @@ extern int (*gfx_pica_draw)(unsigned primitive, unsigned count, const GfxLayout 
  * is a flat one that spans the console's whole width (gfx_gl_span: 1), which the picture then stretches across, or
  * the wider picture's too (2: the console's pixels from the middle column to the picture's edge are
  * gfx_pica_span_reach). gfx_gl_span returns 1 when the draw's pictures are plain at the console's edges: gfx_draw.c
- * then draws it within the console's columns and bands of its edge columns beyond them, out to the picture's edges. */
+ * then draws the draw itself, within the console's columns (gfx_gl_span_edges(0)), and after it bands of its edge
+ * columns beyond them, out to the picture's edges (gfx_gl_span_edges(1), then 0 again). */
 extern int gfx_pica_spans;
 extern float gfx_pica_span_reach;
 int gfx_gl_span(const GfxSpan *span);
+void gfx_gl_span_edges(int on);
 #endif
 
 unsigned gfx_vertex_size(unsigned format);

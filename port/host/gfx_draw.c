@@ -1161,19 +1161,6 @@ static float edge_area(const EdgeView *e, const GfxVertex *a, const GfxVertex *b
            (edge_x(e, c) - edge_x(e, a)) * (edge_y(e, b) - edge_y(e, a));
 }
 
-/* The polygon's part on one side of column `at` (side 1: right of it, -1: left of it). */
-static unsigned edge_clip(const EdgeView *e, const GfxVertex *in, unsigned n, GfxVertex *out, float at, float side)
-{
-    unsigned i, m = 0;
-    for (i = 0; i < n; i++) {
-        const GfxVertex *a = &in[i], *b = &in[(i + 1) % n];
-        float da = side * (edge_x(e, a) - at), db = side * (edge_x(e, b) - at);
-        if (da >= 0.0f) out[m++] = *a;
-        if ((da >= 0.0f) != (db >= 0.0f)) edge_mix(&out[m++], a, b, da / (da - db));
-    }
-    return m;
-}
-
 /* A triangle wound as `front` (the sign of the draw's own triangles' area). */
 static void edge_triangle(const EdgeView *e, const GfxVertex *a, const GfxVertex *b, const GfxVertex *c, float front)
 {
@@ -1202,12 +1189,20 @@ static int edge_cut(const EdgeView *e, const GfxVertex *v[3], float at, GfxVerte
     return 1;
 }
 
+/* The bands beside a draw of the console's width whose pictures are plain at its edges (gfx_gl_span), drawn after the
+ * draw itself (draw_layout), which goes the GPU's way with the console's 4:3 scissor. Drawn here too, from the vertices
+ * made on the CPU, the draw's depths came out a little nearer than the GPU's own, and the draws after it at the same
+ * depth (the covers that fade each line of the narration in, before the title) failed the depth test: the text showed
+ * at once. With the bands first and the draw itself right after them, the GPU stopped for good at the end of the
+ * French narration, in every run (the frame's command list sent and never finished, frame 801 or 803; its draws,
+ * vertices and shader constants all sound), and drawn the other way round it did not: what in that order upsets the
+ * PICA was not found. */
 static void edge_draw(unsigned primitive, const GfxVertex *v, const Span *span)
 {
     static const uint8_t pair[3][2][3] = {{{0, 1, 2}, {0, 2, 3}}, {{0, 1, 2}, {2, 1, 3}}, {{0, 1, 2}, {0, 2, 3}}};
     const uint8_t(*t)[3] = pair[primitive <= 1 ? 0 : primitive - 2];
     const uint32_t *viewport = &gfx.xf_register[0x1A];
-    GfxVertex in[3], once[8], twice[8], band[4];
+    GfxVertex band[4];
     float front, low = 1.0e30f, high = -1.0e30f;
     unsigned i, k, n, side;
     EdgeView e;
@@ -1220,13 +1215,6 @@ static void edge_draw(unsigned primitive, const GfxVertex *v, const Span *span)
         float x = edge_x(&e, &v[i]);
         if (x < low) low = x;
         if (x > high) high = x;
-    }
-    /* the draw itself, within columns 0 to 640 */
-    for (i = 0; i < 2; i++) {
-        in[0] = v[t[i][0]], in[1] = v[t[i][1]], in[2] = v[t[i][2]];
-        n = edge_clip(&e, in, 3, once, 0.0f, 1.0f);
-        n = edge_clip(&e, once, n, twice, 640.0f, -1.0f);
-        for (k = 1; k + 1 < n; k++) gfx_triangle(&twice[0], &twice[k], &twice[k + 1]);
     }
     /* a band on each side, from the column where the draw ends within the console's out to the picture's edge, made
      * of each triangle's values on that column (so the colours follow the draw's own down the column) */
@@ -1248,6 +1236,14 @@ static void edge_draw(unsigned primitive, const GfxVertex *v, const Span *span)
             edge_triangle(&e, &band[0], &band[2], &band[3], front);
         }
     }
+}
+
+/* The bands, after the draw itself, with the picture's scissor. */
+static void edge_bands(unsigned primitive, const GfxVertex *v, const Span *span)
+{
+    gfx_gl_span_edges(1);
+    edge_draw(primitive, v, span);
+    gfx_gl_span_edges(0);
 }
 #endif
 
@@ -1365,7 +1361,9 @@ static void draw_layout(unsigned primitive, unsigned format, const Layout *layou
     Raw raw;
     unsigned i, gpu;
 #ifdef __3DS__
-    int copy_outside;
+    int copy_outside, bands = 0;
+    GfxVertex all[4];
+    Span span;
 #endif
 
     gfx.draws++;
@@ -1416,21 +1414,19 @@ static void draw_layout(unsigned primitive, unsigned format, const Layout *layou
     copy_outside = gfx.gl && copy_outside_of(layout, count, data);
     if (copy_outside) gfx_gl_copy_outside(1);
     if (gfx_pica_spans && gfx.gl) {
-        Span span;
         spans_width(primitive, layout, count, data, &span);
         if (gfx_gl_span(&span)) { /* its pictures plain at the console's edges: bands of them beyond (edge_draw) */
-            GfxVertex all[4];
+            const uint8_t *first = data, *references = given;
             prepare_lighting();
             reference_mode = given ? GIVEN : FROM_MEMORY;
             for (i = 0; i < count; i++) {
                 data = decode(data, layout, &raw);
                 vertex(&raw, &all[i], 0);
             }
-            edge_draw(primitive, all, &span);
+            bands = 1; /* after the draw itself (edge_draw) */
             reference_mode = FROM_MEMORY;
-            given = NULL;
-            if (copy_outside) gfx_gl_copy_outside(0);
-            return;
+            data = first, given = references; /* the draw itself below, within the console's columns */
+            gfx_gl_span_edges(0);
         }
         if (count == 4 && !span.kind) sides_draw(primitive, layout, data);
     }
@@ -1445,6 +1441,7 @@ static void draw_layout(unsigned primitive, unsigned format, const Layout *layou
             if (only < 0) only = strtol(port_setting("SOAL_PICA_ONLY", "0"), NULL, 16);
             if (only && logged++ % 60 == 0) gfx_gl_log_state();
         }
+        if (bands) edge_bands(primitive, all, &span);
         return;
     }
     prepare_lighting();
@@ -1567,5 +1564,6 @@ static void draw_layout(unsigned primitive, unsigned format, const Layout *layou
     given = NULL;
 #ifdef __3DS__
     if (copy_outside) gfx_gl_copy_outside(0);
+    if (bands) edge_bands(primitive, all, &span);
 #endif
 }

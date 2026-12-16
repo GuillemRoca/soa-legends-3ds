@@ -6,6 +6,8 @@
 #ifdef PORT_GUEST
 /* SOAL_NO_ENCOUNTERS (port/host/debug.c): no random encounters, a testing aid. */
 extern int port_no_encounters(void);
+/* The debug menu's multipliers of the random encounters (port/host/debug.c): the decision at a frame. */
+extern s32 port_encounter_roll(s32 sky, s32 counter, s32 rate, s32 rateScale, s32 roll, s32 game);
 #endif
 
 extern battleEncounterTextPoolView lbl_802B1300;
@@ -70,6 +72,10 @@ s32 battleUpdateFieldEncounter(void)
     f32 remainingWeight;
     f32 encounterThreshold;
     f32 encounterRoll;
+#ifdef PORT_GUEST
+    f32 undividedRoll;
+#endif
+    s32 encounterStarts;
     s32 entryIndex;
     s32 encounterReady;
     s32 battleEntryKind;
@@ -190,6 +196,9 @@ s32 battleUpdateFieldEncounter(void)
             if (encounterRoll < 0.0f) {
                 encounterRoll = 100.0f + encounterRoll;
             }
+#ifdef PORT_GUEST
+            undividedRoll = encounterRoll;
+#endif
             if (lbl_80346D28[0] >= 480) {
                 /* [V] mulli wraps before signed /480. Its quotient can be
                  * zero after wrapping: retain the reference's float /0. */
@@ -197,7 +206,13 @@ s32 battleUpdateFieldEncounter(void)
             }
             battleEncounterRollTotal += encounterRoll;
             /* [V] cror(eq,gt,eq) rejects only ordered >=, so NaN enters. */
-            if (!(encounterRoll >= encounterThreshold)) {
+            encounterStarts = !(encounterRoll >= encounterThreshold);
+#ifdef PORT_GUEST
+            encounterStarts = port_encounter_roll(lbl_80311AC0.sceneNumber == 99, lbl_80346D28[0],
+                                                  nextGroup[-1].encounterRate, rateScale,
+                                                  (s32)(undividedRoll * 65536.0f), encounterStarts);
+#endif
+            if (encounterStarts) {
                 battleEncounterPreloadedGroup = 0;
                 if (nextGroup[-1].stageResourceId != 0) {
                     stageResourceId = (s16)nextGroup[-1].stageResourceId;

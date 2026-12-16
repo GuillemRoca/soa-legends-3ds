@@ -27,6 +27,7 @@
  * playing no sound (port_fast): the logos take no time, and the scene starts about a second after the
  * window opens. */
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -270,6 +271,80 @@ int port_no_encounters(void)
     static int on = -1;
     if (on < 0) on = port_setting_number("SOAL_NO_ENCOUNTERS", 0) != 0;
     return on;
+}
+
+/* The random encounters' multipliers (port_host.h), one for the field (dungeons, towns) and one for the sky map, in
+ * quarters from 0 to 3.0x. battleUpdateFieldEncounter (battle_encounter.c) counts the frames the party has moved since
+ * the last battle and, at each, starts one with a chance that grows with the count (none in the first 30, and past 480
+ * the roll is divided, so that a battle comes soon after). Scaling that chance would hardly show: 0.5x gave a battle
+ * every ~17 s of walking against ~15 (rates 15 to 30, the field's usual). So a multiplier M scales the walk instead:
+ * the frame is taken at the count's M times, where the game's chance there is p, and starts a battle with the chance
+ * 1 - (1 - p)^M, what M of the game's frames together give. Battles then come M times as often (0.5x half, 2x twice:
+ * computed over the game's curve, rates 15 and 25), and 0x never. Battles of the story are not random encounters. */
+static int encounter_quarters[2] = {-1, -1};
+
+static int encounter_read(int sky)
+{
+    const char *name = sky ? "SOAL_ENCOUNTERS_SKY" : "SOAL_ENCOUNTERS_FIELD", *text = port_setting(name, "1");
+    double value = strtod(text, NULL);
+    int quarters = (int)floor(value * 4.0 + 0.5);
+    if (quarters < 0) quarters = 0;
+    if (quarters > PORT_ENCOUNTER_MOST) quarters = PORT_ENCOUNTER_MOST;
+    if (quarters != 4)
+        port_log("random encounters %s: %s (%s=%s)", sky ? "on the sky map" : "in the field", port_encounter_shown(quarters),
+                 name, text);
+    return quarters;
+}
+
+int port_encounter_quarters(int sky)
+{
+    sky = sky != 0;
+    if (encounter_quarters[sky] < 0) encounter_quarters[sky] = encounter_read(sky);
+    return encounter_quarters[sky];
+}
+
+void port_encounter_set_quarters(int sky, int quarters)
+{
+    if (quarters < 0) quarters = 0;
+    if (quarters > PORT_ENCOUNTER_MOST) quarters = PORT_ENCOUNTER_MOST;
+    encounter_quarters[sky != 0] = quarters;
+}
+
+const char *port_encounter_shown(int quarters)
+{
+    static const char *const fractions[4] = {"0", "25", "5", "75"};
+    static char text[16];
+    snprintf(text, sizeof text, "%d.%sx", quarters / 4, fractions[quarters & 3]);
+    return text;
+}
+
+/* battleUpdateFieldEncounter's decision at one frame: `counter` the frames moved since the last battle, `rate` the
+ * encounter group's, `rate_scale` the party's (-1 none, 50 the game's own), `roll` the frame's roll before the game
+ * divides it past 480 (0 to 100, in 1/65536), `game` the game's own decision. At 1.0x the game's. Each random encounter
+ * started is logged. */
+int32_t port_encounter_roll(int32_t sky, int32_t counter, int32_t rate, int32_t rate_scale, int32_t roll, int32_t game)
+{
+    int quarters = port_encounter_quarters(sky);
+    int starts = game;
+
+    if (quarters == 0) {
+        starts = 0;
+    } else if (quarters != 4) {
+        double scale = quarters / 4.0, n = counter * scale, threshold, divisor = 1.0, chance;
+        threshold = (n - 30.0) * (rate / 14400.0);
+        if (rate_scale != -1) threshold *= rate_scale / 50.0;
+        if (threshold < 0.0) threshold = 0.0;
+        threshold *= 0.5;
+        if (n >= 480.0) divisor = floor(n * 6.0 / 480.0);
+        chance = threshold * divisor / 100.0;
+        if (chance > 1.0) chance = 1.0;
+        chance = 1.0 - pow(1.0 - chance, scale);
+        starts = roll < chance * 100.0 * 65536.0;
+    }
+    if (starts)
+        port_log("retrace %u: a random encounter %s after %d frames moved (%s)", port_frame, sky ? "on the sky map" : "in the field",
+                 (int)counter, port_encounter_shown(quarters));
+    return starts;
 }
 
 /* Called by OSAllocFromHeap (OSAlloc.c) when a heap has no room: the game may go on with the fallback heap

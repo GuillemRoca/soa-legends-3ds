@@ -194,6 +194,12 @@ extern uint32_t port_frame;
 
 /* debug.c: optional aids, off unless a setting asks for them */
 void port_debug_frame(void);             /* once per retrace */
+/* debug.c: the random encounters' multipliers (SOAL_ENCOUNTERS_FIELD, SOAL_ENCOUNTERS_SKY, the debug menu), in
+ * quarters: 0 (none) to PORT_ENCOUNTER_MOST (3.0x), 4 the game's own (1.0x). sky: the sky map (scene 99). */
+#define PORT_ENCOUNTER_MOST 12
+int port_encounter_quarters(int sky);
+void port_encounter_set_quarters(int sky, int quarters);
+const char *port_encounter_shown(int quarters); /* "0.75x" */
 
 /* lang.c: the European disc's languages (SOAL_LANG) */
 #define PORT_LANGUAGE_SYSTEM (-2)        /* a choice: the console's language */

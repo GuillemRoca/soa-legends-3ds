@@ -394,12 +394,14 @@ static int8_t axis(int value)
  * until every button is let go. Up and down pick an item, left and right (or A) change it. The buttons the PC holds
  * (remote.py press) work it too: their clock goes on while the game waits.
  *
- * The language (port/host/lang.c) is the one item kept for later starts (sdmc:/3ds/soal/choices.txt): the console's,
- * the American text, or one of the language pack's. The game takes it from the start (its scripts, font and text), so
- * a new one asks for a restart: X starts the program again in it, else the next start has it. */
+ * The language (port/host/lang.c) and the random encounters' multipliers are kept for later starts
+ * (sdmc:/3ds/soal/choices.txt). The language: the console's, the American text, or one of the language pack's. The
+ * game takes it from the start (its scripts, font and text), so a new one asks for a restart: X starts the program
+ * again in it, else the next start has it. The multipliers (port/host/debug.c), one for the field and one for the sky
+ * map, 0.0x to 3.0x by quarters, act at once. */
 #define MENU_KEYS (KEY_L | KEY_R | KEY_START)
 #define BUTTON_KEYS (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START | KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT)
-enum { MENU_LANGUAGE, MENU_RESOLUTION, MENU_FONT, MENU_WIDTH, MENU_FPS, MENU_MAP, MENU_ITEMS };
+enum { MENU_LANGUAGE, MENU_RESOLUTION, MENU_FONT, MENU_WIDTH, MENU_FPS, MENU_MAP, MENU_FIELD, MENU_SKY, MENU_ITEMS };
 static int menu_item, menu_quiet, menu_language = -3; /* the language chosen (lang.c's choices), once read */
 
 int port_3ds_modal_begin(int eyes); /* screens_3ds.c */
@@ -434,9 +436,10 @@ static int language_pending(void)
 
 static void menu_draw(void)
 {
-    static const char *const labels[MENU_ITEMS] = {"Language", "Resolution", "Font", "Picture width", "FPS counter",
-                                                   "Bottom map"};
-    char width[24], note[48], language[40];
+    static const char *const labels[MENU_ITEMS] = {"Language",    "Resolution", "Font",
+                                                   "Picture width", "FPS counter", "Bottom map",
+                                                   "Encounters (field)", "Encounters (sky)"};
+    char width[24], note[48], language[40], field[16], sky[16];
     const char *values[MENU_ITEMS];
     int w = gfx_pica_picture_width_now();
 
@@ -455,6 +458,10 @@ static void menu_draw(void)
     values[MENU_WIDTH] = width;
     values[MENU_MAP] = port_bottom_enabled() ? "on" : "off";
     values[MENU_FPS] = port_3ds_fps > 0 ? "on" : "off";
+    snprintf(field, sizeof field, "%s", port_encounter_shown(port_encounter_quarters(0)));
+    snprintf(sky, sizeof sky, "%s", port_encounter_shown(port_encounter_quarters(1)));
+    values[MENU_FIELD] = field;
+    values[MENU_SKY] = sky;
     if (language_pending()) {
         snprintf(note, sizeof note, "X: restart in %s now", port_language_shown(port_language_resolve(menu_language)));
     } else if (port_3ds_remote_where()) {
@@ -493,6 +500,17 @@ static void menu_change(int step)
     } else if (menu_item == MENU_FPS) {
         port_3ds_fps = port_3ds_fps <= 0;
         port_log("debug menu: the frames a second %s", port_3ds_fps ? "shown" : "hidden");
+    } else if (menu_item == MENU_FIELD || menu_item == MENU_SKY) {
+        int sky = menu_item == MENU_SKY, quarters = port_encounter_quarters(sky) + step;
+        char value[16];
+        if (quarters > PORT_ENCOUNTER_MOST) quarters = 0; /* round both ways */
+        if (quarters < 0) quarters = PORT_ENCOUNTER_MOST;
+        port_encounter_set_quarters(sky, quarters);
+        snprintf(value, sizeof value, "%s", port_encounter_shown(quarters));
+        value[strcspn(value, "x")] = '\0';
+        port_3ds_keep_choice(sky ? "SOAL_ENCOUNTERS_SKY" : "SOAL_ENCOUNTERS_FIELD", value);
+        port_log("debug menu: random encounters %s %sx, kept for later starts", sky ? "on the sky map" : "in the field",
+                 value);
     }
 }
 

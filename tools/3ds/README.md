@@ -115,8 +115,16 @@ were; on the PC `SOAL_SPAN_DUMP=FOLDER` writes those textures' colours and alpha
 L, R and START together open the debug menu, a panel over the top screen's last picture darkened: the game waits
 while it is open (its retraces stop, the sound is paused) and goes on where it was when B, or L, R and START again,
 closes it. Up and down pick an item, left and right (or A) change it: the top screen's resolution, the letters, the
-picture's width (by 10 pixels), the counter of frames a second and the bottom map. That counter (`SOAL_FPS=1` shows it from the start) is the number of frames the top
-screen showed in the last second, in its top left corner; the game's full speed is 30. While the menu is open the game
+picture's width (by 10 pixels), the counter of frames a second, the bottom map and the random encounters'
+multipliers. That counter (`SOAL_FPS=1` shows it from the start) is the number of frames the top
+screen showed in the last second, in its top left corner; the game's full speed is 30.
+
+**Encounters (field)** and **Encounters (sky)** set how often random battles come in dungeons and towns and on the sky
+map: 0.0x (none) to 3.0x by quarters, 1.0x the game's own. 2.0x gives battles twice as often for the same walk, 0.5x
+half as often: the multiplier scales the walk the game counts, not its chance at each step, which would hardly
+show (port/host/debug.c). Battles of the story are not random encounters and always come. The values act at once
+and are kept in `sdmc:/3ds/soal/choices.txt`; `SOAL_ENCOUNTERS_FIELD` and `SOAL_ENCOUNTERS_SKY` set them too. Each
+random encounter started is logged with the frames moved before it. While the menu is open the game
 gets no buttons, and none after until every button is let go; `remote.py press L+R+START` opens it from the PC (presses
 from the PC count the retraces the menu waits too). The menu's foot shows the remote server's address.
 

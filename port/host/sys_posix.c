@@ -126,6 +126,12 @@ void port_sys_make_folder_for(const char *path)
     }
 }
 
+/* The PC's language is not the game's business: the American text unless SOAL_LANG asks (lang.c). */
+int port_sys_language(void)
+{
+    return -1;
+}
+
 /* Names on the disc compare without case; the file system here does not, so each directory on the
  * way is searched. */
 int port_sys_find_file(const char *root, const char *path, char *host, size_t size, uint32_t *bytes, int *directory)

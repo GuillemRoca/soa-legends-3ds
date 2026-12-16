@@ -120,20 +120,29 @@ void *itemGetHelpText(s16 item)
 }
 #pragma dont_inline reset
 
+#ifdef PORT_GUEST
+/* The port: a name too long for its record in the European disc's language is read from where it was put
+ * (port/host/lang.c). */
+extern const void *port_text(const void *text);
+#define ITEM_NAME(name) port_text(name)
+#else
+#define ITEM_NAME(name) (name)
+#endif
+
 /* NON_MATCHING: itemGetName - Jump-table relocation differs from the reference pool. */
 #pragma dont_inline on
 const void *itemGetName(s16 item)
 {
     if (item == -1) return 0;
     switch (itemGetCategory(item)) {
-    case 0: return &lbl_802C5790[item];
-    case 1: return &lbl_802C6190[item - 0x50];
-    case 2: return &lbl_802C6E10[item - 0xA0];
-    case 3: return &lbl_802C7C34[item - 0xF0];
-    case 4: return &lbl_802C8774[item - 0x140];
-    case 5: return &lbl_802D7E4C[item - 0x190];
-    case 6: return &lbl_802D83EC[item - 0x1B8];
-    case 7: return &lbl_802D8A2C[item - 0x1E0];
+    case 0: return ITEM_NAME(&lbl_802C5790[item]);
+    case 1: return ITEM_NAME(&lbl_802C6190[item - 0x50]);
+    case 2: return ITEM_NAME(&lbl_802C6E10[item - 0xA0]);
+    case 3: return ITEM_NAME(&lbl_802C7C34[item - 0xF0]);
+    case 4: return ITEM_NAME(&lbl_802C8774[item - 0x140]);
+    case 5: return ITEM_NAME(&lbl_802D7E4C[item - 0x190]);
+    case 6: return ITEM_NAME(&lbl_802D83EC[item - 0x1B8]);
+    case 7: return ITEM_NAME(&lbl_802D8A2C[item - 0x1E0]);
     }
     return 0;
 }

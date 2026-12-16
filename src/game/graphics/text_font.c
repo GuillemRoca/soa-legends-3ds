@@ -52,6 +52,7 @@ extern BOOL DVDReadAsyncPrio(void *, void *, s32, s32, void (*)(s32, void *), s3
 /* The port's own letters (port/host/font_port.c, SOAL_FONT): ASCII from an atlas of 6x12-texel cells in the ring's
  * last textures, which the game's own letters then leave alone, sampled without filtering. */
 extern u8 *port_font_atlas(u8 *ring);
+extern s32 port_font_drawn(u32 code);
 extern u32 port_font_ring(void);
 extern void port_font_reset(void);
 extern void GXInitTexObjLOD(void *, u32, u32, f32, f32, f32, u8, u8, u32);
@@ -66,7 +67,7 @@ static f32 fontEvenPixel(f32 v)
 static void fontAtlasQuad(u16 code, fontGlyphVertex *vertices)
 {
     s32 index = code - 0x20;
-    f32 left = (f32)(index % 16) / 16.0f, top = (f32)(index / 16) / 6.0f;
+    f32 left = (f32)(index % 16) / 16.0f, top = (f32)(index / 16) / 14.0f;
     f32 x = fontEvenPixel(vertices[0].x), y = fontEvenPixel(vertices[0].y);
     vertices[0].x = vertices[3].x = x;
     vertices[1].x = vertices[2].x = x + 12.0f;
@@ -75,8 +76,23 @@ static void fontAtlasQuad(u16 code, fontGlyphVertex *vertices)
     vertices[0].u = vertices[3].u = left;
     vertices[1].u = vertices[2].u = left + 1.0f / 16.0f;
     vertices[0].v = vertices[1].v = top;
-    vertices[2].v = vertices[3].v = top + 1.0f / 6.0f;
+    vertices[2].v = vertices[3].v = top + 1.0f / 14.0f;
 }
+
+/* The port: the European disc's text (SOAL_LANG, port/host/lang.c) is one byte a letter, Windows-1252, as the
+ * European program reads it: every byte is a letter, and FontData.EU draws 0x20-0xFF from one group of cells of two
+ * letters each, as FontData.US draws ASCII. */
+extern s32 port_text_single_byte(void);
+const char fontEuDataPath[12] = "FontData.EU";
+#define TEXT_SINGLE_BYTE port_text_single_byte()
+#define FONT_HALF_CELLS_END (port_text_single_byte() ? 0x100 : 0x80)
+/* A string of the program too short for its translation is read from where the language put it. */
+extern const void *port_text(const void *text);
+#define TEXT_OF(src) ((src) = port_text(src))
+#else
+#define TEXT_OF(src) (src)
+#define TEXT_SINGLE_BYTE 0
+#define FONT_HALF_CELLS_END 0x80
 #endif
 
 typedef struct fontSjisGlyphRange {
@@ -130,7 +146,7 @@ const char fontAfntMagic[4] = {'A', 'F', 'N', 'T'};
 /* [V] Invalid lead bytes return 0x8197 without advancing the input. */
 #define DECODE(p, c) \
     { u32 lead = *(p); (c) = lead; \
-    if (lead < 0x80) { (p)++; } \
+    if (lead < 0x80 || TEXT_SINGLE_BYTE) { (p)++; } \
     else if (lead >= 0x81 && lead <= 0x98) { \
         (c) = (u16)(lead << 8) | (p)[1]; (p) += 2; \
     } else { (c) = 0x8197; } }
@@ -222,7 +238,7 @@ void fontDrawGlyph(u16 code, textLayoutState *layout, f32 *nextX, f32 *nextY)
         u8 *src;
         fontBuildGlyphQuad(0, code, 24.0f, 24.0f, layout, fontGlyphVertices, nextX, nextY);
 #ifdef PORT_GUEST
-        if (code > 0x20 && code < 0x7F) atlas = port_font_atlas(fontGlyphTextureBuffer);
+        if (port_font_drawn(code)) atlas = port_font_atlas(fontGlyphTextureBuffer);
         if (atlas != 0) fontAtlasQuad(code, fontGlyphVertices);
         else {
 #endif
@@ -243,7 +259,7 @@ void fontDrawGlyph(u16 code, textLayoutState *layout, f32 *nextX, f32 *nextY)
     }
 #ifdef PORT_GUEST
     if (atlas != 0) {
-        GXInitTexObj(fontGlyphTextureObject, atlas, 96, 72, 0, 0, 0, 0);
+        GXInitTexObj(fontGlyphTextureObject, atlas, 96, 168, 0, 0, 0, 0);
         GXInitTexObjLOD(fontGlyphTextureObject, 0, 0, 0.0f, 0.0f, 0.0f, 0, 0, 0); /* GX_NEAR both ways */
         GXLoadTexObj(fontGlyphTextureObject, 7);
     } else {
@@ -335,7 +351,7 @@ void fontDrawTextEntry(textEntry *entry)
 void fontBuildGlyphQuad(s32 useRomFont, u16 code, f32 width, f32 height,
                   textLayoutState *state, fontGlyphVertex *vertices, f32 *nextX, f32 *nextY)
 {
-    if (useRomFont == 0 && code < 0x80) {
+    if (useRomFont == 0 && code < FONT_HALF_CELLS_END) {
         vertices[0].x = state->cursorX;
         vertices[0].y = state->cursorY;
         vertices[0].u = (s32)code % 2 == 0 ? 0.0f : 0.5f;
@@ -397,8 +413,12 @@ void fontRleDecodeGlyph(u8 *dest, const u8 *src)
 u8 *fontGetGlyphBitmap(u16 code, BOOL *compressed, fontGlyphRecord *entry)
 {
     fontGlyphGroup *groups = fontAfntData.header->groups;
-    if (code >= 0x20 && code < 0x80) {
+    if (code >= 0x20 && code < FONT_HALF_CELLS_END) {
         entry = groups[0].glyphs + ((s32)code - 0x20) / 2;
+#ifdef PORT_GUEST
+    } else if (TEXT_SINGLE_BYTE) {
+        return 0; /* FontData.EU has no other group: no letter */
+#endif
     } else {
         u32 i = 0;
         fontSjisGlyphRange *range = fontSjisGlyphRanges;
@@ -436,6 +456,8 @@ textEntry *textAllocEntryFromStringLimited(const u8 *src, s16 limit)
     textEntry *entry;
     u32 code;
     u16 *out;
+    TEXT_OF(src);
+    p = src;
     goto next_code;
     while ((u16)code != 0) {
         if ((u16)code != 10 && --limit <= 0) break;
@@ -465,11 +487,12 @@ textEntry *textAllocEntryFromString(const u8 *src)
     u32 code;
     u16 *out;
     if (src == 0) return 0;
+    TEXT_OF(src);
     size = strlen((const char *)src);
     count = 0;
     p = src;
     for (i = 0; i < size; i++, p++) {
-        if (*p >= 0x80) { i++; p++; }
+        if (*p >= 0x80 && !TEXT_SINGLE_BYTE) { i++; p++; }
         count++;
     }
     if (count == 0) return 0;
@@ -573,6 +596,7 @@ u8 *textCopySjisStringLimited(u8 *dest, const u8 *src, s16 limit)
 {
     s32 count = limit;
     if (count <= 0) return dest;
+    TEXT_OF(src);
     do {
         u32 code;
         DECODE(src, code);
@@ -591,7 +615,7 @@ u16 textReadSjisChar(const u8 **src)
 {
     u16 lead = **src;
     u16 code = lead;
-    if (lead < 0x80) (*src)++;
+    if (lead < 0x80 || TEXT_SINGLE_BYTE) (*src)++;
     else if (lead >= 0x81 && lead <= 0x98) {
         u8 low;
         (*src)++;
@@ -722,7 +746,11 @@ void fontWaitAfntRead(void) {}
 void fontLoadUsFontDataAsync(void)
 {
     fioChangeToRootDir();
+#ifdef PORT_GUEST
+    if (DVDOpen(TEXT_SINGLE_BYTE ? fontEuDataPath : fontUsDataPath, fontDvdFileInfo)) {
+#else
     if (DVDOpen(fontUsDataPath, fontDvdFileInfo)) {
+#endif
         DVDReadAsyncPrio(fontDvdFileInfo, fontAfntData.header, 0x13020, 0, fontAfntReadCallback, 2);
         fontAfntLoadStage = 1;
     }

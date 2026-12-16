@@ -3,6 +3,10 @@
 #include "game/system/fio.h"
 #include "game/system/mem_string.h"
 
+#ifdef PORT_GUEST
+extern s32 port_language(void);
+#endif
+
 /* [V] Private diagnostic pools, including their original null padding.
  * gScpt and the shared allocation multiplier at 8034A034 remain external. */
 #pragma readonly_strings on
@@ -541,6 +545,12 @@ f32 scptAnarize(scptWord **cursorRef)
                 values[depth++] = (lbl_80310B3C[(word & 0xFFFFFF) >> 5] & (1U << (word & 31))) != 0;
             } else if (word >= 0x10000000) {
                 tags[depth] = 0;
+#ifdef PORT_GUEST
+                /* The port: the European disc's scripts choose the language by byte variable 0x57, which the
+                 * American scripts and the game's code never use (SOAL_LANG, port/host/lang.c). */
+                if (((*cursorRef)->word & 0xFFFFFF) == 0x57 && port_language() >= 0) values[depth++] = port_language();
+                else
+#endif
                 values[depth++] = lbl_80310A1C[(*cursorRef)->word & 0xFFFFFF];
             } else if (word >= 0x08000000) {
                 tags[depth] = 0;

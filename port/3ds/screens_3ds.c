@@ -358,7 +358,7 @@ void port_3ds_modal_draw(const char *title, const char *const *labels, const cha
 {
     static const Colour panel = {16, 24, 44}, edge = {196, 152, 64}, gold = {244, 204, 96}, plain = {226, 226, 226},
                         dim = {150, 156, 170}, bar = {44, 74, 132}, bright = {255, 236, 120}, black = {0, 0, 0};
-    const int left = 48, top = 35, width = 304, height = 170;
+    const int left = 48, width = 304, height = 82 + 18 * count, top = (240 - height) / 2; /* 5 items: 172 high */
     int e, i, pass;
 
     /* Into both buffers of the screen, one after the other: the one not shown holds the menu too (remote.py's shot

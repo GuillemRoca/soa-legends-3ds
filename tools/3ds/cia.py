@@ -6,6 +6,7 @@
     python tools/3ds/cia.py --disc FOLDER --out FILE.cia
     python tools/3ds/cia.py --sd-disc sdmc:/3ds/soal/disc   # build/cia/soal-sd.cia, a few MB, for development: the
                                                             # disc read from the SD card, where run.py --ftp puts it
+    python tools/3ds/cia.py --languages build/lang/files    # also soal-lang.cia: the European disc's languages
 
 Needs the program built (python3 tools/build/build_arm.py --3ds, in WSL) and the disc extracted (README.md, Building).
 The data title holds the disc's executable, header and files. The program holds the settings (settings.txt:
@@ -19,6 +20,10 @@ and the still banner.
 The title's description is tools/3ds/cia.rsf. makerom (Project_CTR), bannertool and pycgfx (the banner's converter,
 with the Python packages it needs in build/tools-ext/venv) are fetched into build/tools-ext/ at the first run, each
 checked against the digest below; they run in WSL on Windows (or here, on Linux).
+
+With --languages (the pack tools/3ds/lang_pack.py makes from the player's European disc), the languages go into an
+add-on title of their own, soal-lang.cia, installed once beside the data (with --single, into soal.cia). The program
+always looks for it (lang:, port/host/lang.c), so it can be installed later without building the program again.
 
 The 3dsx of run.py and remote.py stays the way for development; the CIA is the way to play.
 """
@@ -61,6 +66,8 @@ UNIQUE_ID = DEFINES["SOAL_UNIQUE_ID"]
 DATA_TITLE_ID = 0x0004008C00000000 | (int(UNIQUE_ID, 0) << 8)
 DATA_VERSION = DEFINES["SOAL_DATA_VERSION"]
 DISC_ID = DEFINES["SOAL_DISC_ID"]
+LANG_VERSION = DEFINES["SOAL_LANG_VERSION"]
+LANG_TITLE_ID = DATA_TITLE_ID | int(DEFINES["SOAL_LANG_VARIATION"], 0)
 
 # The tools, each a zip of a release, with the file taken from it and its digest.
 DOWNLOADS = {
@@ -273,7 +280,7 @@ def link_tree(disc, romfs, copy):
     return len(wanted), total
 
 
-def current_data(path):
+def current_data(path, title=DATA_TITLE_ID, version=DATA_VERSION):
     """Read only the CIA header and title metadata. A moved CIA needs no separate cache file."""
     if not path.is_file():
         return False
@@ -290,8 +297,19 @@ def current_data(path):
         info = f.read(0x1E0)
         # RSA-2048/SHA-256 TMD, including the 0x140-byte signature block.
         return (len(info) == 0x1E0 and info[:4] == b"\x00\x01\x00\x04"
-                and int.from_bytes(info[0x18C:0x194], "big") == DATA_TITLE_ID
-                and struct.unpack_from(">HH", info, 0x1DC) == (int(DATA_VERSION), 1))
+                and int.from_bytes(info[0x18C:0x194], "big") == title
+                and struct.unpack_from(">HH", info, 0x1DC) == (int(version), 1))
+
+
+def add_on(makerom, romfs, out, name, variation, version):
+    """An add-on title of one content, ROMFS as its RomFS (data.rsf), written whole or not at all."""
+    part = out.with_suffix(".cia.part")
+    in_linux("%s -f cia -o %s -rsf %s -target t -dlc -ver %s -DAPP_UNIQUE_ID=%s -DAPP_ROMFS=%s -DAPP_TITLE=%s "
+             "-DAPP_VARIATION=%d" % (
+                 shlex.quote(linux_path(makerom)), shlex.quote(linux_path(part)),
+                 shlex.quote(linux_path(RSF.with_name("data.rsf"))), version, UNIQUE_ID,
+                 shlex.quote(linux_path(romfs)), name, variation))
+    return part
 
 
 def make_data(makerom, disc, out, copy):
@@ -302,26 +320,78 @@ def make_data(makerom, disc, out, copy):
     count, total = link_tree(disc, romfs, copy)
     (romfs / "stamp").write_bytes(("%s %s\n" % (DATA_VERSION, DISC_ID)).encode("ascii"))
     # Publish only complete builds. An interrupted rebuild leaves the previous CIA intact.
-    part = out.with_suffix(".cia.part")
-    in_linux("%s -f cia -o %s -rsf %s -target t -dlc -ver %s -DAPP_UNIQUE_ID=%s -DAPP_ROMFS=%s" % (
-        shlex.quote(linux_path(makerom)), shlex.quote(linux_path(part)),
-        shlex.quote(linux_path(RSF.with_name("data.rsf"))), DATA_VERSION, UNIQUE_ID, shlex.quote(linux_path(romfs))))
+    part = add_on(makerom, romfs, out, "SOALDATA", 0, DATA_VERSION)
     if not current_data(part):
         sys.exit("%s: unexpected data title or incomplete CIA" % part)
     part.replace(out)
     print("%s: %d disc files (%.1f MB), format %s" % (out, count, total / 1048576, DATA_VERSION))
 
 
-def make_romfs(disc, romfs, copy, extra, sd_disc=None, elf=None, single=False):
-    """The program's settings, empty card, pictures, symbols and, with --single, the disc."""
+def check_languages(pack):
+    """The language pack's folder (lang_pack.py's build/lang/files), of the format this program reads."""
+    stamp = pack / "stamp"
+    words = stamp.read_text(encoding="ascii").split() if stamp.is_file() else []
+    if not words:
+        sys.exit("%s: not a language pack (no stamp): python tools/3ds/lang_pack.py EUROPEAN_DISC" % pack)
+    if words[0] != LANG_VERSION:
+        sys.exit("%s: a language pack of format %s, this program reads format %s: make it again with lang_pack.py"
+                 % (pack, words[0], LANG_VERSION))
+
+
+def copy_tree(source, target, copy):
+    """SOURCE's files under TARGET, hard links (copies with --copy or where a link cannot be made); TARGET's other
+    files removed."""
+    wanted = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
+    if target.exists():
+        for path in sorted(target.rglob("*"), reverse=True):
+            if path.is_file() and path.relative_to(target) not in wanted:
+                path.unlink()
+            elif path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+    total = 0
+    for relative in sorted(wanted):
+        source_file, target_file = source / relative, target / relative
+        total += source_file.stat().st_size
+        if target_file.is_file():
+            target_file.unlink()  # the pack is made anew each time: never trust a size
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        if copy:
+            shutil.copyfile(source_file, target_file)
+        else:
+            try:
+                os.link(source_file, target_file)
+            except OSError:
+                shutil.copyfile(source_file, target_file)
+    return len(wanted), total
+
+
+def make_languages(makerom, pack, out, copy):
+    romfs = WORK / "romfs-lang"
+    count, total = copy_tree(pack, romfs, copy)
+    part = add_on(makerom, romfs, out, "SOALLANG", int(DEFINES["SOAL_LANG_VARIATION"], 0), LANG_VERSION)
+    if not current_data(part, LANG_TITLE_ID, LANG_VERSION):
+        sys.exit("%s: unexpected language title or incomplete CIA" % part)
+    part.replace(out)
+    print("%s: %d files of the languages (%.1f MB), format %s" % (out, count, total / 1048576, LANG_VERSION))
+
+
+def make_romfs(disc, romfs, copy, extra, sd_disc=None, elf=None, single=False, languages=None):
+    """The program's settings, empty card, pictures, symbols and, with --single, the disc and the languages."""
     romfs.mkdir(parents=True, exist_ok=True)
     if single:
         count, total = link_tree(disc, romfs, copy)
         root = "romfs:"
+        if languages:
+            copy_tree(languages, romfs / "lang", copy)
+        elif (romfs / "lang").exists():
+            shutil.rmtree(romfs / "lang")
     else:
         count = total = 0
         root = sd_disc.rstrip("/") if sd_disc else "disc:"
-    settings = {"SOAL_DOL": root + "/sys/main.dol", "SOAL_DISC": root + "/files",
+    # where the languages are looked for (lang.c): the add-on title soal-lang.cia, mounted as lang: (sys_3ds.c), or
+    # beside the disc
+    lang = "romfs:/lang" if single else root.rsplit("/", 1)[0] + "/lang" if sd_disc else "lang:"
+    settings = {"SOAL_DOL": root + "/sys/main.dol", "SOAL_DISC": root + "/files", "SOAL_LANG_DIR": lang,
                 "SOAL_CARD": "sdmc:/3ds/soal/play.raw", "SOAL_STEREO": "1"}
     if not sd_disc:
         settings["SOAL_REMOTE"] = "0"  # the title to play: no server on the network
@@ -354,6 +424,9 @@ def main():
     mode.add_argument("--sd-disc", metavar="sdmc:/FOLDER",
                         help="leave the disc out: the program reads it from this folder of the SD card (sys/, files/ "
                              "or files-split/); the CIA is then build/cia/soal-sd.cia, with the still banner")
+    parser.add_argument("--languages", metavar="FOLDER",
+                        help="the language pack (lang_pack.py's build/lang/files): also soal-lang.cia, or with "
+                             "--single into soal.cia")
     parser.add_argument("--still-banner", action="store_true",
                         help="the HOME Menu's banner as one picture (the logo over a sky), not the animated scene")
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
@@ -364,8 +437,13 @@ def main():
     split = not (args.sd_disc or args.single)
     disc, elf = Path(args.disc), Path(args.elf)
     out = Path(args.out) if args.out else WORK / ("soal-sd.cia" if args.sd_disc else "soal.cia")
-    if out.name.lower() == "soal-data.cia":
-        parser.error("soal-data.cia is reserved for the data title")
+    if out.name.lower() in ("soal-data.cia", "soal-lang.cia"):
+        parser.error("%s is reserved for an add-on title" % out.name)
+    languages = Path(args.languages) if args.languages else None
+    if languages:
+        if args.sd_disc:
+            parser.error("--languages with --sd-disc: put the pack in the SD card's sdmc:/3ds/soal/lang instead")
+        check_languages(languages)
     if not (disc / "sys" / "main.dol").is_file() or not (disc / "files").is_dir() or (
             not args.sd_disc and not (disc / "sys" / "boot.bin").is_file()):
         sys.exit("%s: incomplete disc extraction (sys/ and files/). See README.md, Building." % disc)
@@ -391,9 +469,11 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     if split:
         make_data(makerom, disc, out.with_name("soal-data.cia"), args.copy)
+        if languages:
+            make_languages(makerom, languages, out.with_name("soal-lang.cia"), args.copy)
     # Never reuse the all-in-one staging folder for the small program.
     romfs = WORK / ("romfs" if args.single else "romfs-sd" if args.sd_disc else "romfs-program")
-    make_romfs(disc, romfs, args.copy, args.set, args.sd_disc, elf, args.single)
+    make_romfs(disc, romfs, args.copy, args.set, args.sd_disc, elf, args.single, languages)
     rsf = RSF
     if split:
         rsf = WORK / "program.rsf"
@@ -409,6 +489,8 @@ def main():
     if split:
         print("Install soal-data.cia once, then %s. For updates install only %s unless the game asks for data."
               % (out.name, out.name))
+        if languages:
+            print("Install soal-lang.cia once too, for the European languages (again only when a release says so).")
     else:
         print("Install %s with FBI." % out.name)
 

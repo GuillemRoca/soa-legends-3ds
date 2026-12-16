@@ -14,6 +14,15 @@ extern s32 actorGetActionKind(s32);
 /* [V] The centering scan reads byte six, beyond the first terminator. */
 static const s8 bActionBannerFocusText[7] = "Focus";
 
+#ifdef PORT_GUEST
+/* The port: the banners' words read where the original program keeps them (its .rodata at 802B0C10), not
+ * from literals of the port's own, so that a language's text written there (port/host/lang.c) shows. */
+extern const char lbl_802B0C10[];
+#define BANNER_TEXT(offset, text) (lbl_802B0C10 + (offset))
+#else
+#define BANNER_TEXT(offset, text) text
+#endif
+
 #pragma readonly_strings on
 #pragma dont_inline on
 
@@ -30,7 +39,7 @@ bActionBannerDisplay *battleUpdateActionBanner(void)
         lbl_80347320->commandKind = lbl_80309730[actorSlot].commandKind;
         lbl_80347320->actionId = lbl_80309730[actorSlot].actionId;
         lbl_80347320->useSpiritGaugeTiming = 0;
-        bSetActionBannerTextCentered((s8 *)"Do nothing");
+        bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x0, "Do nothing"));
         return lbl_80347320;
     }
     switch (lbl_80347320->state) {
@@ -46,15 +55,15 @@ bActionBannerDisplay *battleUpdateActionBanner(void)
         switch (commandKind) {
         case 5:
             lbl_80347320->state = 1;
-            bSetActionBannerTextCentered((s8 *)"    Attack    ");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0xC, "    Attack    "));
             break;
         case 6:
             lbl_80347320->state = 1;
-            bSetActionBannerTextCentered((s8 *)"Critical Hit");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x1C, "Critical Hit"));
             break;
         case 7:
             lbl_80347320->state = 1;
-            bSetActionBannerTextCentered((s8 *)"    Attack    ");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0xC, "    Attack    "));
             break;
         case 9:
             lbl_80347320->state = 2;
@@ -63,7 +72,7 @@ bActionBannerDisplay *battleUpdateActionBanner(void)
             break;
         case 10:
             lbl_80347320->state = 2;
-            bSetActionBannerTextCentered((s8 *)"      Run      ");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x2C, "      Run      "));
             break;
         case 12:
             lbl_80347320->state = 2;
@@ -91,10 +100,10 @@ bActionBannerDisplay *battleUpdateActionBanner(void)
         targetActionKind = actorGetActionKind(lbl_80309730[actorSlot].targetSlot);
         switch (targetActionKind) {
         case 4:
-            bSetActionBannerTextCentered((s8 *)"Counter Attack");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x3C, "Counter Attack"));
             break;
         case 5:
-            bSetActionBannerTextCentered((s8 *)"Counter Attack");
+            bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x3C, "Counter Attack"));
             break;
         default:
             if (lbl_80347320->commandKind != lbl_80309730[actorSlot].commandKind) return 0;
@@ -108,8 +117,8 @@ bActionBannerDisplay *battleUpdateActionBanner(void)
         break;
     case 3:
         if (lbl_80347320->failureDelayFrames-- <= 0) {
-            if (lbl_80347320->actionId < 36) bSetActionBannerTextCentered((s8 *)"Magic failure");
-            else bSetActionBannerTextCentered((s8 *)"S.Move failure");
+            if (lbl_80347320->actionId < 36) bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x4C, "Magic failure"));
+            else bSetActionBannerTextCentered((s8 *)BANNER_TEXT(0x5C, "S.Move failure"));
             lbl_80347320->state = 2;
         }
         break;

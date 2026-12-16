@@ -60,10 +60,11 @@ GX_HOST = ["--native", "--library", "-O2", "-w", "-fcommon", "-fno-strict-aliasi
 # name -> (sources, clang options); every group but "host" and the --native ones goes through becc.
 GROUPS = {
     # The game's own `main` is the console's entry point; the PC program has its own. Game code hands
-    # the original compiler's va_list record to vsprintf and vprintf (port/host/varargs.c).
+    # the original compiler's va_list record to vsprintf and vprintf (port/host/varargs.c); its sprintf is
+    # the C library's, through port_sprintf (port/host/varargs.c: a format moved for its translation).
     # The game's files are in folders by subsystem; their stems are unique (tools/move_units.py).
     "game": (["src/game/**/*.c"], ["-std=gnu89", "-w", "-Dmain=game_main", "-Dvsprintf=port_vsprintf",
-                                "-Dvprintf=port_vprintf", "-I", "include",
+                                "-Dvprintf=port_vprintf", "-Dsprintf=port_sprintf", "-I", "include",
                                 "-I", f"build/{VERSION}/include", *SHIM]),
     "ninja": (["extern/ninja/src/ninja/*.c"], ["-std=gnu89", "-w", "-I", "extern/ninja/include",
                                                *SDK_INCLUDES, *SHIM]),

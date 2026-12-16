@@ -392,11 +392,15 @@ static int8_t axis(int value)
  * them or by B. While it is open the game waits: the drawing thread and the GPU finish what they have, the sound
  * stops where it is, and nothing runs on the game's thread but the menu. After it closes the game gets no buttons
  * until every button is let go. Up and down pick an item, left and right (or A) change it. The buttons the PC holds
- * (remote.py press) work it too: their clock goes on while the game waits. */
+ * (remote.py press) work it too: their clock goes on while the game waits.
+ *
+ * The language (port/host/lang.c) is the one item kept for later starts (sdmc:/3ds/soal/choices.txt): the console's,
+ * the American text, or one of the language pack's. The game takes it from the start (its scripts, font and text), so
+ * a new one asks for a restart: X starts the program again in it, else the next start has it. */
 #define MENU_KEYS (KEY_L | KEY_R | KEY_START)
 #define BUTTON_KEYS (KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START | KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT)
-enum { MENU_RESOLUTION, MENU_FONT, MENU_WIDTH, MENU_FPS, MENU_MAP, MENU_ITEMS };
-static int menu_item, menu_quiet;
+enum { MENU_LANGUAGE, MENU_RESOLUTION, MENU_FONT, MENU_WIDTH, MENU_FPS, MENU_MAP, MENU_ITEMS };
+static int menu_item, menu_quiet, menu_language = -3; /* the language chosen (lang.c's choices), once read */
 
 int port_3ds_modal_begin(int eyes); /* screens_3ds.c */
 void port_3ds_modal_draw(const char *title, const char *const *labels, const char *const *values, int count,
@@ -407,30 +411,73 @@ void gfx_fifo_drain(void); /* port/host/gfx_fifo.c */
 void port_3ds_remote_pause(void);
 const char *port_3ds_remote_where(void);
 int port_3ds_remote_wants_restart(void);
+int port_3ds_restart_self(void);
+int port_3ds_keep_choice(const char *name, const char *value); /* sys_3ds.c */
 
 static u32 keys_of(unsigned buttons);
 
+/* Whether the pack holds any language: without one, the language item cannot change. */
+static int languages_any(void)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        if (port_language_available(i)) return 1;
+    }
+    return 0;
+}
+
+/* The language chosen differs from the one the game runs in: it needs a restart. */
+static int language_pending(void)
+{
+    return menu_language != -3 && port_language_resolve(menu_language) != port_language();
+}
+
 static void menu_draw(void)
 {
-    static const char *const labels[MENU_ITEMS] = {"Resolution", "Font", "Picture width", "FPS counter", "Bottom map"};
-    char width[24], note[48];
+    static const char *const labels[MENU_ITEMS] = {"Language", "Resolution", "Font", "Picture width", "FPS counter",
+                                                   "Bottom map"};
+    char width[24], note[48], language[40];
     const char *values[MENU_ITEMS];
     int w = gfx_pica_picture_width_now();
 
+    if (menu_language == -3) menu_language = port_language_choice();
+    if (!languages_any()) {
+        snprintf(language, sizeof language, port_language_pack() < 0 ? "American (old pack)" : "American (no pack)");
+    } else if (menu_language == PORT_LANGUAGE_SYSTEM) {
+        snprintf(language, sizeof language, "System: %s", port_language_shown(port_language_resolve(menu_language)));
+    } else {
+        snprintf(language, sizeof language, "%s", port_language_shown(menu_language));
+    }
+    values[MENU_LANGUAGE] = language;
     snprintf(width, sizeof width, "%d%s", w, w == 320 ? " (4:3)" : w == 400 ? " (all)" : "");
     values[MENU_RESOLUTION] = gfx_pica_wide_now() ? "800x240" : "400x240";
     values[MENU_FONT] = port_font_on() ? "3DS" : "original";
     values[MENU_WIDTH] = width;
     values[MENU_MAP] = port_bottom_enabled() ? "on" : "off";
     values[MENU_FPS] = port_3ds_fps > 0 ? "on" : "off";
-    if (port_3ds_remote_where()) snprintf(note, sizeof note, "remote %s", port_3ds_remote_where());
+    if (language_pending()) {
+        snprintf(note, sizeof note, "X: restart in %s now", port_language_shown(port_language_resolve(menu_language)));
+    } else if (port_3ds_remote_where()) {
+        snprintf(note, sizeof note, "remote %s", port_3ds_remote_where());
+    }
     port_3ds_modal_draw("Debug menu", labels, values, MENU_ITEMS, menu_item, "D-pad: choose  A: change  B: close",
-                        port_3ds_remote_where() ? note : NULL);
+                        language_pending() || port_3ds_remote_where() ? note : NULL);
 }
 
 static void menu_change(int step)
 {
-    if (menu_item == MENU_RESOLUTION) {
+    if (menu_item == MENU_LANGUAGE) {
+        int choice = menu_language, i;
+        if (!languages_any()) return;
+        for (i = 0; i < 6; i++) { /* the console's, American, then the pack's languages, round */
+            choice = (choice + 2 + 6 + step) % 6 - 2;
+            if (choice < 0 || port_language_available(choice)) break;
+        }
+        menu_language = choice;
+        port_3ds_keep_choice("SOAL_LANG", port_language_code(choice));
+        port_log("debug menu: the language %s (%s), kept for later starts", port_language_code(choice),
+                 port_language_shown(port_language_resolve(choice)));
+    } else if (menu_item == MENU_RESOLUTION) {
         int on = gfx_pica_wide(!gfx_pica_wide_now());
         port_log("debug menu: the top screen %s", on ? "800 pixels wide" : "400 pixels wide");
     } else if (menu_item == MENU_FONT) {
@@ -492,6 +539,13 @@ static void menu_run(u32 last)
             exit(4);
         }
         if (((keys & MENU_KEYS) == MENU_KEYS && (down & MENU_KEYS)) || (down & KEY_B)) break;
+        if ((down & KEY_X) && language_pending()) {
+            port_log("debug menu: restarting in %s", port_language_shown(port_language_resolve(menu_language)));
+            if (port_3ds_restart_self()) {
+                port_3ds_bottom_stop();
+                exit(5);
+            }
+        }
         if (down & KEY_DUP) menu_item = (menu_item + MENU_ITEMS - 1) % MENU_ITEMS, changed = 1;
         if (down & KEY_DDOWN) menu_item = (menu_item + 1) % MENU_ITEMS, changed = 1;
         if (down & KEY_DLEFT) menu_change(-1), changed = 1;

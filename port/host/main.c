@@ -181,6 +181,7 @@ static void load_dol(const char *path)
     for (i = 0; i < (int)port_function_slot_count; i++) {
         put_be32(GUEST_PTR(port_function_slots[i].address), (uint32_t)port_function_slots[i].function);
     }
+    port_language_text(); /* the European disc's text (SOAL_LANG): may end the arena lower */
     port_log("loaded %s: image ends at %08X, arena %08X-%08X, %u function words patched", path, end,
              port_arena_lo, port_arena_hi, port_function_slot_count);
 }

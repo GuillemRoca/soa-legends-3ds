@@ -3,7 +3,8 @@
  * Game code declares the original compiler's three-word va_list record and hands it to vsprintf,
  * vprintf or __va_arg. In the PC build that record only carries this compiler's argument pointer, in
  * its second word, stored by port_va_info, and the build renames the game's vsprintf and vprintf to
- * the functions below. Library code built with the SDK's own <stdarg.h> uses the real va_list. */
+ * the functions below (and sprintf, which needs no record, for the formats of the European disc's
+ * text: lang.c). Library code built with the SDK's own <stdarg.h> uses the real va_list. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +25,19 @@ static char *take(void *record)
 
 int port_vsprintf(char *buffer, const char *format, void *record)
 {
+    format = port_text(format); /* a format moved for its translation's length (lang.c) */
     return vsprintf(buffer, format, (va_list)take(record));
+}
+
+/* The game's sprintf (the build renames it): the C library's, with a format moved for its translation's length. */
+int port_sprintf(char *buffer, const char *format, ...)
+{
+    va_list list;
+    int count;
+    va_start(list, format);
+    count = vsprintf(buffer, port_text(format), list);
+    va_end(list);
+    return count;
 }
 
 int port_vprintf(const char *format, void *record)

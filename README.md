@@ -47,8 +47,21 @@ Then:
    If FBI says "out of resources", the SD card is full: delete the old Skies of Arcadia Legends title (your saves
    stay: they are in `sdmc:/3ds/soal/play.raw`) or other files first. FBI's Remote Install needs no copy on the SD card.
 4. Start *Skies of Arcadia Legends* from the HOME Menu. Saves go to `sdmc:/3ds/soal/play.raw`; the 3D slider turns
-   stereo on; L, R and START together open the port's own menu (the resolution, the letters, the picture's width,
-   a frame counter).
+   stereo on; L, R and START together open the port's own menu (the language, the resolution, the letters, the
+   picture's width, a frame counter, the bottom map).
+
+**French, German and Spanish**. If you also own the European disc (`GEAP8P`, English, French, German and Spanish),
+give its image after the American one:
+```
+.\make-cia.cmd "D:\Games\Skies of Arcadia Legends (USA).rvz" "D:\Games\Skies of Arcadia Legends (Europe).rvz"
+sh make-cia.sh ~/games/skies-usa.rvz ~/games/skies-europe.rvz
+```
+`build/cia/` then also holds `soal-lang.cia` (about 120 MB): install it once, like `soal-data.cia` (it too has no
+HOME Menu icon). The game takes its language from the console's (French, German or Spanish; any other gives the
+American English); in the port's menu, Language picks another one (the European English too), kept for later starts,
+and X restarts the game in it. The European disc gives the dialogues, the menus, the items and the pictures with text;
+the game itself stays the American one. Like the data, install it again only when a release says so (an older one
+is left alone: the menu's Language then says "American (old pack)").
 
 **Updating the game**. Get the new release and run the same command. Install **only `soal.cia`** over the
 existing game. Keep `build/cia/soal-data.cia` on your computer to skip rebuilding it. If the game reports
@@ -153,11 +166,13 @@ Steps:
 
 ## Playing on a New 3DS
 `make-cia`, or `python tools/3ds/cia.py` after a manual build, produces the two files in
-[Getting started](#getting-started). Install both once and update the program with `soal.cia`.
+[Getting started](#getting-started) (three with the European disc's languages, `soal-lang.cia`). Install them once
+and update the program with `soal.cia`.
 The HOME Menu icon, animated 3D banner and tune come from your disc.
 The console also needs `sdmc:/3ds/dspfirm.cdc` for sound (DSP1 writes it). Saves go to
 `sdmc:/3ds/soal/play.raw`; the 3D slider turns stereo on; L+R+START opens the port's own menu (the resolution,
-the letters, the picture's width, a frame counter and the bottom map).
+the letters, the picture's width, a frame counter and the bottom map, and the language when `soal-lang.cia` is
+installed).
 
 ## Running from the PC
 For development the program runs as a 3dsx, started over the network. The console needs the Homebrew

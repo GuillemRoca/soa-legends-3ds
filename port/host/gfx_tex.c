@@ -267,6 +267,52 @@ static void lay_over(uint8_t *source, const Replacement *r)
     }
 }
 
+/* With a language of the European disc (SOAL_LANG, lang.c): the sum of the American disc's texture whose place the
+ * language's texture with these bytes takes (the pack's LANGUAGE/aliases.txt, tools/3ds/lang_pack.py), so that the
+ * port's pictures for the American one (the title's "3D", the sides of the results) are found for it too; else the
+ * sum itself. */
+uint32_t gfx_texture_alias(uint32_t sum)
+{
+    static uint32_t *from, *to;
+    static int count = -1;
+    int low, high;
+
+    if (count < 0) {
+        char path[600];
+        unsigned a, b;
+        int room = 0, i;
+        FILE *file;
+
+        count = 0;
+        if (!port_language_folder()) return sum;
+        snprintf(path, sizeof path, "%s/aliases.txt", port_language_folder());
+        if (!(file = fopen(path, "r"))) return sum;
+        while (fscanf(file, "%8x %8x", &a, &b) == 2) {
+            if (count == room) {
+                uint32_t *f2, *t2;
+                room = room ? room * 2 : 64;
+                f2 = realloc(from, (size_t)room * sizeof *from);
+                if (f2) from = f2;
+                t2 = realloc(to, (size_t)room * sizeof *to);
+                if (t2) to = t2;
+                if (!f2 || !t2) break;
+            }
+            for (i = count; i > 0 && from[i - 1] > a; i--) from[i] = from[i - 1], to[i] = to[i - 1]; /* kept sorted */
+            from[i] = a, to[i] = b, count++;
+        }
+        fclose(file);
+        port_log("textures: %d textures of the language in the place of the American disc's (%s)", count, path);
+    }
+    low = 0, high = count - 1;
+    while (low <= high) {
+        int middle = (low + high) / 2;
+        if (from[middle] == sum) return to[middle];
+        if (from[middle] < sum) low = middle + 1;
+        else high = middle - 1;
+    }
+    return sum;
+}
+
 /* Writes the port's pictures for the texture at `source` over it, if there are any: a whole texture first, then the
  * layers. 1 when it did. */
 static int replace(uint8_t *source, uint32_t size, unsigned width, unsigned height, unsigned format, uint32_t sum)
@@ -274,6 +320,7 @@ static int replace(uint8_t *source, uint32_t size, unsigned width, unsigned heig
     int k, pass, done = 0;
 
     if (replacement_count < 0) load_replacements();
+    sum = gfx_texture_alias(sum);
     for (pass = 0; pass < 2; pass++) {
         for (k = 0; k < replacement_count; k++) {
             Replacement *r = &replacements[k];

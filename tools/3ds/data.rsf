@@ -1,6 +1,7 @@
-# One non-executable content at index zero, read through the title's RomFS.
+# An add-on title of one non-executable content at index zero, read through its RomFS: the game's data
+# (soal-data.cia, variation 0) or the language pack (soal-lang.cia, variation SOAL_LANG_VARIATION).
 BasicInfo:
-  Title: SOALDATA
+  Title: $(APP_TITLE)
   ProductCode: CTR-H-SOAL
 
 RomFs:
@@ -9,7 +10,7 @@ RomFs:
 TitleInfo:
   Category: AddOnContents
   UniqueId: $(APP_UNIQUE_ID)
-  Variation: 0
+  Variation: $(APP_VARIATION)
 
 Option:
   UseOnSD: true

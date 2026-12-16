@@ -5,8 +5,9 @@
  *     starts (libctru's __system_allocateHeaps, replaced); the C library's heap follows the RAM;
  *   - real time from the system tick; a fault is reported with its registers;
  *   - the disc's files and the DOL come from the data title, the program's own RomFS or the SD card;
- *   - settings: romfs:/settings.txt, NAME=VALUE lines (the port's SOAL_* settings), then any NAME=VALUE
- *     argument; stderr goes to sdmc:/3ds/soal/log.txt;
+ *   - settings: romfs:/settings.txt, NAME=VALUE lines (the port's SOAL_* settings), then the player's choices from
+ *     the debug menu (sdmc:/3ds/soal/choices.txt), then any NAME=VALUE argument; stderr goes to sdmc:/3ds/soal/log.txt;
+ *   - the European languages from the add-on title soal-lang.cia, mounted as lang: (port/host/lang.c);
  *   - every retrace's duration in ticks of the 268 MHz system clock is kept, and when the program ends
  *     (SOAL_FRAMES, a fatal error, a fault, SELECT+START) a report with them and the log is served on TCP port
  *     5000 until the PC reads it (run.py) or START is pressed. The PC connects to the console, so nothing
@@ -509,10 +510,11 @@ void port_3ds_end_without_cleanup(void)
     for (;;) svcSleepThread(100000000LL);
 }
 
-static int data_mounted;
+static int data_mounted, languages_mounted;
 
 static void close_romfs(void)
 {
+    if (languages_mounted) romfsUnmount("lang");
     if (data_mounted) romfsUnmount("disc");
     romfsExit();
 }
@@ -724,9 +726,13 @@ static const Folder *folder_named(const char *path)
     if (!folder_read_sd(f, &capacity, path)) {
         DIR *dir;
         struct dirent *item;
+        char open_path[512];
+        size_t n = strlen(path);
         for (i = 0; i < f->count; i++) free(f->entries[i].name);
         f->count = 0;
-        dir = opendir(path);
+        /* A mount's root ("lang:") opens only as "lang:/" in libctru's RomFS. */
+        snprintf(open_path, sizeof open_path, "%s%s", path, n && path[n - 1] == ':' ? "/" : "");
+        dir = opendir(open_path);
         if (!dir) {
             free(f->entries);
             f->entries = NULL;
@@ -954,6 +960,82 @@ static void set_from(const char *line)
     setenv(name, equals + 1, 1);
 }
 
+#define CHOICES FOLDER "/choices.txt"
+
+/* The player's choices from the debug menu (live_3ds.c), kept for later starts: NAME=VALUE lines in CHOICES, read
+ * after the RomFS's settings. This one's value replaced or added; written whole, then put in the old one's place. */
+int port_3ds_keep_choice(const char *name, const char *value)
+{
+    char lines[16][128], line[128];
+    size_t length = strlen(name);
+    int count = 0, found = 0, i, whole;
+    FILE *file = fopen(CHOICES, "r");
+
+    if (file) {
+        while (count < 16 && fgets(line, sizeof line, file)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            if (!line[0]) continue;
+            if (!strncmp(line, name, length) && line[length] == '=') {
+                if (found) continue;
+                snprintf(lines[count++], sizeof lines[0], "%s=%s", name, value);
+                found = 1;
+            } else {
+                snprintf(lines[count++], sizeof lines[0], "%s", line);
+            }
+        }
+        fclose(file);
+    }
+    if (!found && count < 16) snprintf(lines[count++], sizeof lines[0], "%s=%s", name, value);
+    file = fopen(CHOICES ".new", "w");
+    whole = file != NULL;
+    for (i = 0; whole && i < count; i++) whole = fprintf(file, "%s\n", lines[i]) > 0;
+    if (file && fclose(file) != 0) whole = 0;
+    if (whole) {
+        remove(CHOICES); /* the SD card's rename does not replace a file */
+        whole = rename(CHOICES ".new", CHOICES) == 0;
+    }
+    if (!whole) {
+        port_log("cannot keep %s=%s in %s: %s", name, value, CHOICES, strerror(errno));
+        remove(CHOICES ".new");
+    }
+    return whole;
+}
+
+/* The console's language as lang.c numbers the European disc's: 1 French, 2 Spanish, 3 German; -1 for any other
+ * (English included: the American text is the game's own). */
+int port_sys_language(void)
+{
+    static int language = -3;
+    if (language == -3) {
+        u8 system = 0xFF;
+        language = -1;
+        if (R_SUCCEEDED(cfguInit())) {
+            if (R_SUCCEEDED(CFGU_GetSystemLanguage(&system))) {
+                language = system == CFG_LANGUAGE_FR ? 1 : system == CFG_LANGUAGE_ES ? 2 : system == CFG_LANGUAGE_DE ? 3 : -1;
+            }
+            cfguExit();
+        }
+        port_log("the console's language: %u (%s)", system, language < 0 ? "no translation of its own" :
+                 port_language_shown(language));
+    }
+    return language;
+}
+
+/* The languages (soal-lang.cia: an add-on title of its own, the data title's ID with SOAL_LANG_VARIATION), mounted as
+ * lang: when the settings look for them there (cia.py). Without them, the American text: no error. */
+static void mount_languages(void)
+{
+    const u64 title = 0x0004008C00000000ULL | ((u64)SOAL_UNIQUE_ID << 8) | SOAL_LANG_VARIATION;
+    Result rc = romfsMountFromTitle(title, MEDIATYPE_SD, "lang");
+    languages_mounted = R_SUCCEEDED(rc);
+    if (languages_mounted) {
+        port_log("languages: soal-lang.cia mounted as lang: (title %016llX)", (unsigned long long)title);
+    } else {
+        port_log("languages: soal-lang.cia is not installed (title %016llX: %08lX)", (unsigned long long)title,
+                 (unsigned long)rc);
+    }
+}
+
 /* A copy made whole or not at all: written to TO.new and renamed when every byte is there, else removed. The copy
  * straight to TO that came before left a card cut short on a full SD card, and every start after it stopped (GitHub
  * issues #2 and #3; card.c now makes such a card again). */
@@ -1056,6 +1138,14 @@ int main(int argc, char **argv)
         }
         fclose(settings);
     }
+    settings = fopen(CHOICES, "r"); /* the player's choices (the debug menu) */
+    if (settings) {
+        while (fgets(line, sizeof line, settings)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            set_from(line);
+        }
+        fclose(settings);
+    }
     settings = fopen(FOLDER "/restart.txt", "r"); /* a restart's settings (remote_3ds.c), once */
     if (settings) {
         while (fgets(line, sizeof line, settings)) {
@@ -1072,6 +1162,7 @@ int main(int argc, char **argv)
         gfxExit();
         return 1;
     }
+    if (!strncmp(port_setting("SOAL_LANG_DIR", ""), "lang:", 5)) mount_languages();
     /* The card, only in this program's folder: a copy of the RomFS's empty card, the one the PC's runs
      * start from (run.py), for every run with SOAL_3DS_NEW_CARD=1 and otherwise when there is none. A player's card is
      * never removed here. If the copy fails, card.c makes the card (or says why it cannot). */

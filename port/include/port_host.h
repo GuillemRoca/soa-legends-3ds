@@ -146,6 +146,7 @@ void port_sys_map_memory(void);   /* the console's RAM, its mirror and the hardw
 void port_sys_catch_faults(void); /* a fault is reported with the frame number and ends the program */
 void port_sys_backtrace(void);    /* where the program is, to stderr */
 double port_sys_seconds(void);    /* real time, from some fixed moment */
+int port_sys_language(void);      /* the console's language as lang.c numbers them, -1 for any other */
 /* Find a file of the disc under `root`, ignoring case; fills its host path, size and kind. */
 int port_sys_find_file(const char *root, const char *path, char *host, size_t size, uint32_t *bytes, int *directory);
 void port_sys_make_folder_for(const char *path); /* the folders a file's path names, if they are missing */
@@ -193,6 +194,21 @@ extern uint32_t port_frame;
 
 /* debug.c: optional aids, off unless a setting asks for them */
 void port_debug_frame(void);             /* once per retrace */
+
+/* lang.c: the European disc's languages (SOAL_LANG) */
+#define PORT_LANGUAGE_SYSTEM (-2)        /* a choice: the console's language */
+int port_language(void);                 /* 0 English, 1 French, 2 Spanish, 3 German; -1 the American text */
+int port_language_choice(void);          /* what SOAL_LANG asks: PORT_LANGUAGE_SYSTEM, -1 American, or 0 to 3 */
+int port_language_resolve(int choice);   /* the language a choice gives with this pack and console */
+int port_language_available(int language); /* the pack holds it */
+int port_language_pack(void);            /* a pack of this program's format: 1, none: 0, another format: -1 */
+const char *port_language_code(int choice);  /* SOAL_LANG's value for a choice: system, us, en, fr, es, de */
+const char *port_language_shown(int choice); /* its name in the debug menu */
+int port_text_single_byte(void);         /* the text is one byte a letter (Windows-1252) */
+const char *port_language_root(void);    /* the language pack's folder, or NULL */
+const char *port_language_folder(void);  /* the language's own files in the pack, or NULL */
+void port_language_text(void);           /* the program's own text in that language, once it is loaded */
+const void *port_text(const void *text); /* a string of the program moved for its translation's length, or text */
 
 /* os.c */
 void port_os_start(void);

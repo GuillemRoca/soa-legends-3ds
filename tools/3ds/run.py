@@ -33,6 +33,7 @@ import texture  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "arm-probe" / "3ds"
 DISC = ROOT / "build" / "disc-extract"
+LANG = ROOT / "build" / "lang" / "files"  # the language pack (lang_pack.py), if made
 TRACE = ROOT / "build" / "arm-probe" / "runs" / "x86" / "dvd.txt"
 TOOLS = "$HOME/devkitpro-20260610/tools/bin"
 PORT = 5000
@@ -125,8 +126,43 @@ def upload(server, everything=False):
                 ftp.storbinary("STOR " + target, handle, blocksize=65536)
             sent += 1
             print("  %s (%.1f MB)" % (path.as_posix(), source.stat().st_size / 1048576), flush=True)
-    ftp.quit()
     print("disc files on the SD: %d sent, %d already there" % (sent, skipped))
+    if (LANG / "stamp").is_file():
+        upload_languages(ftp)
+    ftp.quit()
+
+
+def upload_languages(ftp):
+    """The language pack into sdmc:/3ds/soal/lang (where the 3dsx looks for it, SOAL_LANG_DIR); a file already there
+    with the same size is left alone unless it is small (the text, the aliases); the stamp goes last, so a pack cut
+    short has none and the program leaves it alone."""
+    import ftplib
+    files = sorted(p for p in LANG.rglob("*") if p.is_file() and p.name != "stamp") + [LANG / "stamp"]
+    sent = skipped = 0
+    try:
+        ftp.delete("/3ds/soal/lang/stamp")
+    except ftplib.error_perm:
+        pass
+    for source in files:
+        target = "/3ds/soal/lang/" + source.relative_to(LANG).as_posix()
+        size = source.stat().st_size
+        if size >= 262144:
+            try:
+                if ftp.size(target) == size:
+                    skipped += 1
+                    continue
+            except ftplib.error_perm:
+                pass
+        parts = target.strip("/").split("/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            try:
+                ftp.mkd("/" + "/".join(parts[:depth]))
+            except ftplib.error_perm:
+                pass
+        with open(source, "rb") as handle:
+            ftp.storbinary("STOR " + target, handle, blocksize=65536)
+        sent += 1
+    print("language pack on the SD: %d sent, %d already there" % (sent, skipped))
 
 
 def pack(frames, disc, trace="dvd", live=False, extra=()):
@@ -148,7 +184,8 @@ def pack(frames, disc, trace="dvd", live=False, extra=()):
         elif path.is_dir() and not any(path.iterdir()):
             path.rmdir()
     root = "romfs:" if disc == "romfs" else "sdmc:/3ds/soal/disc"
-    settings = {"SOAL_DOL": root + "/sys/main.dol", "SOAL_DISC": root + "/files"}
+    settings = {"SOAL_DOL": root + "/sys/main.dol", "SOAL_DISC": root + "/files",
+                "SOAL_LANG_DIR": "sdmc:/3ds/soal/lang"}  # the language pack, if --ftp put one there
     if live:  # played on the console: its own card, kept from one run to the next
         settings.update({"SOAL_CARD": "sdmc:/3ds/soal/play.raw", "SOAL_TRACE": trace})
     else:
@@ -232,7 +269,8 @@ def main():
     parser.add_argument("--disc", choices=("sd", "romfs"), default="sd",
                         help="where the console reads the disc files: the SD card (put there once with --ftp) "
                              "or the 3dsx's RomFS (sent every time); default sd")
-    parser.add_argument("--ftp", metavar="HOST:PORT", help="first put the disc files on the SD through ftpd")
+    parser.add_argument("--ftp", metavar="HOST:PORT",
+                        help="first put the disc files on the SD through ftpd (and the language pack, if made)")
     parser.add_argument("--all", action="store_true",
                         help="with --ftp, the whole disc (1.4 GB), as a game played by hand needs, not only the files of "
                              "compare.sh's run")

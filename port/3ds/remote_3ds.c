@@ -703,6 +703,24 @@ static int set_next_program(const char *arguments, char *answer, size_t size)
     return 1;
 }
 
+/* The program starts again as it is (the debug menu, after a change of language: live_3ds.c): a 3dsx through the
+ * loader, as the PC's restart, an installed title by the system's jump to this same title. Ended by the caller. */
+int port_3ds_restart_self(void)
+{
+    char answer[200];
+    if (envIsHomebrew()) {
+        if (!set_next_program(NULL, answer, sizeof answer)) {
+            answer[strcspn(answer, "\n")] = '\0';
+            port_log("restart: %s", answer);
+            return 0;
+        }
+    } else {
+        aptSetChainloaderToSelf();
+    }
+    restart_wanted = 1;
+    return 1;
+}
+
 /* A restart is made by the game thread at its next retrace (sys_3ds.c). When that thread is stuck (a hang of the
  * drawing thread or of the GPU), none comes: after 4 seconds without a retrace this thread ends the program itself
  * (sys_3ds.c port_3ds_end_forced), so that the loader can start the program asked for. */

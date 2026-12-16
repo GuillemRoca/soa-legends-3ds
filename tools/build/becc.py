@@ -871,11 +871,35 @@ def low_pointer(match):
     return match.group(0)
 
 
+IMAGE_COPY = re.compile(r"^@(__const\.[-\w$.]+) = private unnamed_addr constant (.*?), align (\d+)$", re.M)
+GLOBAL_DEFINITION = re.compile(r"^@(\"?[-\w$.]+\"?) = [^=\n]*?\b(?:constant|global) (.*?), align \d+$", re.M)
+
+
+def image_copies(text, externs):
+    """A local initialized from a constant table, `T local = table;`, is a copy of a private constant clang
+    makes from the table's initializer in the source. A table that lives in the DOL image (externs) has its
+    bytes there, not in the source: such copies are made from the image, as the original program does, so
+    that what the port writes into the image (a language's text, port/host/lang.c) is what the code reads."""
+    tables = {}
+    for match in GLOBAL_DEFINITION.finditer(text):
+        if match.group(1).strip('"') in externs:
+            tables.setdefault(match.group(2), match.group(1))
+    renamed = {match.group(1): tables[match.group(2)] for match in IMAGE_COPY.finditer(text)
+               if match.group(2) in tables and int(match.group(3)) <= 4}
+    if not renamed:
+        return text
+    print("becc: %d constant copies of the image's tables made from the image" % len(renamed))
+    text = IMAGE_COPY.sub(lambda match: "" if match.group(1) in renamed else match.group(0), text)
+    uses = re.compile(r"@(%s)(?![-\w$.])" % "|".join(re.escape(name) for name in renamed))
+    return uses.sub(lambda match: "@" + renamed[match.group(1)], text)
+
+
 def rewrite(text, externs=frozenset(), replaced=frozenset(), signatures=None, report=None):
     if "target triple = \"i386" not in text and "target triple = \"i686" not in text:
         raise Unsupported("the rewrite assumes 32-bit x86 IR")
     if LOW_MEMORY:
         text = CONSTANT_POINTER.sub(low_pointer, text)
+    text = image_copies(text, externs)
     module = Module(text, externs, replaced, signatures)
     out, declared = match_declarations(module.run(), module.signatures)
     if report is not None:

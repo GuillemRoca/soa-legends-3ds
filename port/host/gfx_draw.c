@@ -1295,7 +1295,7 @@ static void sides_draw(unsigned primitive, const Layout *layout, const uint8_t *
     if (!left && !right) return;
     texture = gfx_texture((gfx.bp[0x94] & 0xFFFFFF) << 5, (image & 0x3FF) + 1, (image >> 10 & 0x3FF) + 1,
                           image >> 20 & 15, palette & 0x3FF, palette >> 10 & 3);
-    if (!texture || !gfx_gl_sides(texture->sum)) return;
+    if (!texture || !gfx_gl_sides(gfx_texture_alias(texture->sum))) return;
     prepare_lighting();
     reference_mode = FROM_MEMORY;
     for (i = 0; i < 4; i++) {

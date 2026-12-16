@@ -192,6 +192,54 @@ own bytes again where the cache's quick check does not look). Two kinds:
 (the log names each picture's first uses). The PC build reads a folder given by `SOAL_TEXTURES=FOLDER` (none by
 default).
 
+## The European disc's languages
+
+The port runs the American disc, in English. The European disc (GEAP8P) has English, French, Spanish and German:
+its scripts hold the four languages' dialogues, picked by a byte variable of the scripts (0x57: 0 English, 1 French,
+2 Spanish, 3 German), its font (`FontData.EU`) has one byte a letter (Windows-1252), and its program reads its own text
+(menus, items, battle words, the logbook) from one table file a language (`english.sot`...). From the player's own
+European disc, extracted as the American one is (`files/`, `sys/`):
+
+    python tools/3ds/lang_pack.py PAL_DISC [--us build/disc-extract] [--out build/lang]
+
+writes `build/lang/files`: the scripts, the font, the tables, the scene models that differ from the American disc's
+(their pictures with text), `text/LANGUAGE.bin`, the program's text in each language as the port writes it into the
+American program's memory, and last a `stamp` with the pack's format (`SOAL_LANG_VERSION` in `port/3ds/data_title.h`):
+the program reads only a pack of its own format (`port/host/lang.c`), so bump it when what the program expects of a
+pack changes. `make-cia` does this when given the European image after the American one (`make_cia.sh`: the disc
+extracted to `build/disc-europe`, the pack made again when `lang_pack.py` changed), and `cia.py --languages
+build/lang/files` makes the pack the add-on title `soal-lang.cia` (`0004008C0F5A1C01`: the data title's ID with
+`SOAL_LANG_VARIATION`, `data.rsf`); with `--single` it goes into `soal.cia`'s RomFS (`romfs:/lang`).
+
+`SOAL_LANG` picks the language: `system` (the default), `us` (the American text), `en`, `fr`, `es` or `de`. `system` is
+the console's language when it is French, Spanish or German and the pack holds it (`port_sys_language`,
+`CFGU_GetSystemLanguage`; the PC has none), else the American text; a language the pack lacks is the American text too.
+`SOAL_LANG_DIR` says where the pack is: `build/lang/files` on the PC, `lang:` in the installed title (`sys_3ds.c`
+mounts `soal-lang.cia` there when it is installed; without it, the American text), `sdmc:/3ds/soal/lang` for the 3dsx
+(`run.py --ftp` puts the pack there when it has been made). The debug menu's Language item cycles through the console's,
+the American text and the pack's languages, keeps the choice in `sdmc:/3ds/soal/choices.txt` (read after the RomFS's
+settings, before a restart's), and X starts the program again in it (`aptSetChainloaderToSelf` for the title, the
+loader as for `remote.py restart` for a 3dsx): the language is taken once, at the start, since the scripts, the font
+and the program's text follow it.
+
+The program's text: a translation that fits where the American string is goes there; a longer one goes to the end of
+the console's memory (where the console keeps the disc's file table, which the port does not use; the arena ends lower
+if it does not fit) and the pointers to it are changed, or, for a string the code names by its address, the program
+reads it from there where text is drawn or formatted (`port_text`, `port/host/lang.c`).
+
+Text drawn as pictures comes from the European disc's files of the language, which the European program names by a
+letter or a digit after the English one's (`pcwindowf.mld`, `sr1.mll`...): `lang_pack.py` puts each language's
+files that differ from the American disc's under the American names in a folder of the language (`english/`,
+`french/`...: the battle's windows, commands and status icons, the menus' atlas `ts000110.gvr` and sprite sheets, the
+ship battle's, save and shop screens, the title, the warning, the ending), looked in first (`port_language_folder`);
+the world map's pages get the language's place names put into the American pages (the European ones have every
+language's); and files the European disc changed for all its languages alike (the enemies' names over their models,
+in Latin words, the status and world map menus' layouts) go beside them for every language. Each language's
+`aliases.txt` pairs the sums of its pictures with the American ones they replace, so that what the port adds to a
+picture (the title's "3D", the results screen's sides) goes on the language's too (`gfx_texture_alias`). The port's
+own 3DS letters (`font_port.c`) draw the European letters too (0x80 to 0xFF: accents, `« »`, `¡ ¿`, quotes, the
+ellipsis), the capitals under an accent smaller, as the European font has them.
+
 ## Install it as a title (CIA)
 `make-cia.cmd` / `make-cia.sh` (README.md) do all of it from a disc image in a container
 (`tools/docker/Dockerfile`, `make_cia.sh`); by hand, after the build:
@@ -199,6 +247,7 @@ default).
 python tools/3ds/cia.py                                  # build/cia/soal-data.cia and build/cia/soal.cia
 python tools/3ds/cia.py --single                         # self-contained build/cia/soal.cia, 1.4 GB
 python tools/3ds/cia.py --sd-disc sdmc:/3ds/soal/disc    # build/cia/soal-sd.cia, 5 MB: the disc read from the SD card
+python tools/3ds/cia.py --languages build/lang/files     # also build/cia/soal-lang.cia, the European languages
 python tools/3ds/remote.py CONSOLE_IP upload build/cia/soal-sd.cia sdmc:/cias/soal-sd.cia
 ```
 Install both files with FBI the first time, including when switching from the old single CIA.

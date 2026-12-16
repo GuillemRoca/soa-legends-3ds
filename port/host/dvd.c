@@ -337,6 +337,14 @@ static int entry_new(const char *guest)
     /* the project's files (SOAL_SCT_DIR): scripts, and maps with moved objects */
     if (sct_root && port_sys_find_file(sct_root, target, host, sizeof host, &bytes, &directory) && !directory) {
         port_log("DVD: %s override: %s (%u bytes)", is_sct_path(target) ? "SCT" : "project", target, bytes);
+    } else if (port_language_folder() &&
+               port_sys_find_file(port_language_folder(), target, host, sizeof host, &bytes, &directory) && !directory) {
+        /* the language's own files in the pack (SOAL_LANG, lang.c): its pictures with text */
+        if (port_trace("dvd")) port_log("DVD: from the language's pictures: %s (%u bytes)", target, bytes);
+    } else if (port_language_root() &&
+               port_sys_find_file(port_language_root(), target, host, sizeof host, &bytes, &directory) && !directory) {
+        /* the language pack (SOAL_LANG, lang.c): the European disc's scripts, font and the models they need */
+        if (port_trace("dvd")) port_log("DVD: from the language pack: %s (%u bytes)", target, bytes);
     } else if (!port_sys_find_file(disc_root(), target, host, sizeof host, &bytes, &directory)) {
         port_log("DVD: no such file: %s", guest);
         return -1;
